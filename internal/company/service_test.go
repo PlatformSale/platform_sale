@@ -2,6 +2,7 @@ package company_test
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ func (f *fakeRepository) GetByDomain(_ context.Context, domain string) (*company
 	return f.byDomain, nil
 }
 
-func (f *fakeRepository) List(_ context.Context) ([]company.Company, error) {
+func (f *fakeRepository) List(_ context.Context, _, _ int) ([]company.Company, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -139,7 +140,29 @@ func TestServiceList(t *testing.T) {
 	repository := &fakeRepository{list: expected}
 	service := company.NewService(repository, nil)
 
-	companies, err := service.List(context.Background())
+	companies, err := service.List(context.Background(), 10, 0)
 	require.NoError(t, err)
 	assert.Equal(t, expected, companies)
+}
+
+func TestServiceListRejectsInvalidPagination(t *testing.T) {
+	t.Parallel()
+
+	service := company.NewService(&fakeRepository{}, nil)
+
+	cases := []struct {
+		limit  int
+		offset int
+	}{
+		{limit: 0, offset: 0},
+		{limit: -1, offset: 0},
+		{limit: 10, offset: -1},
+		{limit: math.MaxInt32 + 1, offset: 0},
+		{limit: 10, offset: math.MaxInt32 + 1},
+	}
+
+	for _, tc := range cases {
+		_, err := service.List(context.Background(), tc.limit, tc.offset)
+		require.ErrorIs(t, err, company.ErrInvalidPagination)
+	}
 }

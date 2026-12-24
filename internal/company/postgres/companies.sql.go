@@ -85,10 +85,16 @@ const listCompanies = `-- name: ListCompanies :many
 SELECT id, name, domain, created_at, updated_at
 FROM companies
 ORDER BY created_at DESC, id
+LIMIT $1 OFFSET $2
 `
 
-func (q *Queries) ListCompanies(ctx context.Context) ([]Company, error) {
-	rows, err := q.db.Query(ctx, listCompanies)
+type ListCompaniesParams struct {
+	Limit  int32
+	Offset int32
+}
+
+func (q *Queries) ListCompanies(ctx context.Context, arg ListCompaniesParams) ([]Company, error) {
+	rows, err := q.db.Query(ctx, listCompanies, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}

@@ -2,16 +2,19 @@ package company
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
 )
 
 type Repository interface {
 	Create(ctx context.Context, company Company) (*Company, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*Company, error)
 	GetByDomain(ctx context.Context, domain string) (*Company, error)
-	List(ctx context.Context) ([]Company, error)
+	List(ctx context.Context, limit, offset int) ([]Company, error)
 }
 
 type Service struct {
@@ -57,6 +60,10 @@ func (s *Service) GetByDomain(ctx context.Context, domain string) (*Company, err
 	return s.repository.GetByDomain(ctx, normalizedDomain)
 }
 
-func (s *Service) List(ctx context.Context) ([]Company, error) {
-	return s.repository.List(ctx)
+func (s *Service) List(ctx context.Context, limit, offset int) ([]Company, error) {
+	if err := pagination.Validate(limit, offset); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPagination, err)
+	}
+
+	return s.repository.List(ctx, limit, offset)
 }

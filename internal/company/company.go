@@ -8,12 +8,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"golang.org/x/net/idna"
+
+	"github.com/PlatformSale/platform_sale/internal/platform/hostname"
 )
 
 const (
 	MaxNameLength   = 255
-	MaxDomainLength = 253
+	MaxDomainLength = hostname.MaxLength
 )
 
 type Company struct {
@@ -66,51 +67,10 @@ func NormalizeName(raw string) (string, error) {
 }
 
 func NormalizeDomain(raw string) (string, error) {
-	domain := strings.TrimSpace(raw)
-	domain = strings.TrimSuffix(domain, ".")
-	domain = strings.ToLower(domain)
-	if domain == "" {
-		return "", fmt.Errorf("%w: must not be empty", ErrInvalidDomain)
-	}
-	if strings.ContainsAny(domain, " \t\r\n/:?#@") {
-		return "", fmt.Errorf("%w: must be a host name without scheme, port or path", ErrInvalidDomain)
-	}
-
-	ascii, err := idna.Lookup.ToASCII(domain)
+	domain, err := hostname.Normalize(raw)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidDomain, err)
 	}
-	if len(ascii) > MaxDomainLength {
-		return "", fmt.Errorf("%w: must be at most %d characters", ErrInvalidDomain, MaxDomainLength)
-	}
-	if !isValidHostname(ascii) {
-		return "", fmt.Errorf("%w: %q is not a valid host name", ErrInvalidDomain, raw)
-	}
 
-	return ascii, nil
-}
-
-func isValidHostname(host string) bool {
-	if len(host) == 0 || len(host) > MaxDomainLength {
-		return false
-	}
-
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 {
-			return false
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for i := 0; i < len(label); i++ {
-			c := label[i]
-			isLetter := c >= 'a' && c <= 'z'
-			isDigit := c >= '0' && c <= '9'
-			if !isLetter && !isDigit && c != '-' {
-				return false
-			}
-		}
-	}
-
-	return true
+	return domain, nil
 }
