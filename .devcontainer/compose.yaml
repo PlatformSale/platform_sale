@@ -1,0 +1,45 @@
+name: "platform_sale"
+
+services:
+  go-app:
+    build:
+      context: ..
+      dockerfile: .devcontainer/Dockerfile
+
+    volumes:
+    - ..:/workspaces:cached
+
+    # Overrides default command so things don't shut down after the process ends.
+    command: sleep infinity
+
+    # Use "forwardPorts" in **devcontainer.json** to forward an app port locally.
+    # (Adding the "ports" property to this file will not forward from a Codespace.)
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:19
+    restart: unless-stopped
+    networks:
+    - default
+    # Port is not published to the host: the DB is only reachable from the dev
+    # container via the "postgres" hostname (inside the compose network). To
+    # connect from the host (psql/pgAdmin), temporarily uncomment:
+    #   ports:
+    #   - "5432:5432"
+    volumes:
+    - postgres-data:/var/lib/postgresql
+    environment:
+        POSTGRES_USER: postgres
+        POSTGRES_PASSWORD: postgres
+        POSTGRES_DB: platform_sale_development
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d platform_sale_development"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres-data:
