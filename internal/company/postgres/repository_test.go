@@ -139,7 +139,7 @@ func TestRepositoryList(t *testing.T) {
 	repository := setupRepository(t)
 	ctx := context.Background()
 
-	companies, err := repository.List(ctx)
+	companies, err := repository.List(ctx, 10, 0)
 	require.NoError(t, err)
 	assert.Empty(t, companies)
 
@@ -162,9 +162,14 @@ func TestRepositoryList(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	companies, err = repository.List(ctx)
+	companies, err = repository.List(ctx, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, companies, 2)
 	assert.Equal(t, second.ID, companies[0].ID)
 	assert.Equal(t, first.ID, companies[1].ID)
+
+	page, err := repository.List(ctx, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	assert.Equal(t, first.ID, page[0].ID)
 }

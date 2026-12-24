@@ -1,7 +1,7 @@
 version: "2"
 sql:
   - engine: "postgresql"
-    queries: "db/queries"
+    queries: "db/queries/company"
     schema: "migrations"
     gen:
       go:
@@ -9,6 +9,22 @@ sql:
         out: "internal/company/postgres"
         sql_package: "pgx/v5"
         emit_empty_slices: true
+        omit_unused_structs: true
+        overrides:
+          - db_type: "uuid"
+            go_type: "github.com/google/uuid.UUID"
+          - db_type: "timestamptz"
+            go_type: "time.Time"
+  - engine: "postgresql"
+    queries: "db/queries/user"
+    schema: "migrations"
+    gen:
+      go:
+        package: "postgres"
+        out: "internal/user/postgres"
+        sql_package: "pgx/v5"
+        emit_empty_slices: true
+        omit_unused_structs: true
         overrides:
           - db_type: "uuid"
             go_type: "github.com/google/uuid.UUID"

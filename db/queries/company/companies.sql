@@ -16,4 +16,5 @@ WHERE lower(domain) = lower($1);
 -- name: ListCompanies :many
 SELECT id, name, domain, created_at, updated_at
 FROM companies
-ORDER BY created_at DESC, id;
+ORDER BY created_at DESC, id
+LIMIT $1 OFFSET $2;
