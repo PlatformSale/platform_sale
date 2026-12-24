@@ -1,0 +1,62 @@
+package company
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type Repository interface {
+	Create(ctx context.Context, company Company) (*Company, error)
+	GetByID(ctx context.Context, id uuid.UUID) (*Company, error)
+	GetByDomain(ctx context.Context, domain string) (*Company, error)
+	List(ctx context.Context) ([]Company, error)
+}
+
+type Service struct {
+	repository Repository
+	now        func() time.Time
+}
+
+func NewService(repository Repository, now func() time.Time) *Service {
+	if now == nil {
+		now = time.Now
+	}
+
+	return &Service{
+		repository: repository,
+		now:        now,
+	}
+}
+
+type CreateCompanyInput struct {
+	Name   string
+	Domain string
+}
+
+func (s *Service) Create(ctx context.Context, input CreateCompanyInput) (*Company, error) {
+	company, err := New(input.Name, input.Domain, s.now())
+	if err != nil {
+		return nil, err
+	}
+
+	return s.repository.Create(ctx, *company)
+}
+
+func (s *Service) GetByID(ctx context.Context, id uuid.UUID) (*Company, error) {
+	return s.repository.GetByID(ctx, id)
+}
+
+func (s *Service) GetByDomain(ctx context.Context, domain string) (*Company, error) {
+	normalizedDomain, err := NormalizeDomain(domain)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.repository.GetByDomain(ctx, normalizedDomain)
+}
+
+func (s *Service) List(ctx context.Context) ([]Company, error) {
+	return s.repository.List(ctx)
+}

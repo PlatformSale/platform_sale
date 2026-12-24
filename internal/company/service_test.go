@@ -1,0 +1,145 @@
+package company_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/PlatformSale/platform_sale/internal/company"
+)
+
+type fakeRepository struct {
+	created    *company.Company
+	createErr  error
+	byID       *company.Company
+	byIDErr    error
+	byDomain   *company.Company
+	domainErr  error
+	lastDomain string
+	list       []company.Company
+	listErr    error
+}
+
+func (f *fakeRepository) Create(_ context.Context, c company.Company) (*company.Company, error) {
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+
+	c.ID = uuid.New()
+	f.created = &c
+	return &c, nil
+}
+
+func (f *fakeRepository) GetByID(_ context.Context, _ uuid.UUID) (*company.Company, error) {
+	if f.byIDErr != nil {
+		return nil, f.byIDErr
+	}
+
+	return f.byID, nil
+}
+
+func (f *fakeRepository) GetByDomain(_ context.Context, domain string) (*company.Company, error) {
+	f.lastDomain = domain
+	if f.domainErr != nil {
+		return nil, f.domainErr
+	}
+
+	return f.byDomain, nil
+}
+
+func (f *fakeRepository) List(_ context.Context) ([]company.Company, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+
+	return f.list, nil
+}
+
+func TestServiceCreate(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	repository := &fakeRepository{}
+	service := company.NewService(repository, func() time.Time { return fixedNow })
+
+	created, err := service.Create(context.Background(), company.CreateCompanyInput{
+		Name:   "  Acme Ltd ",
+		Domain: " ACME.example.com ",
+	})
+	require.NoError(t, err)
+
+	assert.NotEqual(t, uuid.Nil, created.ID)
+	assert.Equal(t, "Acme Ltd", created.Name)
+	assert.Equal(t, "acme.example.com", created.Domain)
+	assert.Equal(t, fixedNow, created.CreatedAt)
+	assert.Equal(t, fixedNow, created.UpdatedAt)
+	require.NotNil(t, repository.created)
+	assert.Equal(t, created, repository.created)
+}
+
+func TestServiceCreateValidationErrorDoesNotCallRepository(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeRepository{}
+	service := company.NewService(repository, nil)
+
+	_, err := service.Create(context.Background(), company.CreateCompanyInput{
+		Name:   "Acme",
+		Domain: "https://acme.example.com",
+	})
+	require.ErrorIs(t, err, company.ErrInvalidDomain)
+	assert.Nil(t, repository.created)
+}
+
+func TestServiceCreatePropagatesRepositoryError(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeRepository{createErr: company.ErrDomainTaken}
+	service := company.NewService(repository, nil)
+
+	_, err := service.Create(context.Background(), company.CreateCompanyInput{
+		Name:   "Acme",
+		Domain: "acme.example.com",
+	})
+	require.ErrorIs(t, err, company.ErrDomainTaken)
+}
+
+func TestServiceGetByDomainNormalizesDomain(t *testing.T) {
+	t.Parallel()
+
+	expected := &company.Company{ID: uuid.New(), Name: "Acme", Domain: "acme.example.com"}
+	repository := &fakeRepository{byDomain: expected}
+	service := company.NewService(repository, nil)
+
+	found, err := service.GetByDomain(context.Background(), " ACME.Example.com. ")
+	require.NoError(t, err)
+	assert.Equal(t, expected, found)
+	assert.Equal(t, "acme.example.com", repository.lastDomain)
+}
+
+func TestServiceGetByDomainRejectsInvalidDomain(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeRepository{}
+	service := company.NewService(repository, nil)
+
+	_, err := service.GetByDomain(context.Background(), "acme.example.com:8080")
+	require.ErrorIs(t, err, company.ErrInvalidDomain)
+	assert.Empty(t, repository.lastDomain)
+}
+
+func TestServiceList(t *testing.T) {
+	t.Parallel()
+
+	expected := []company.Company{{ID: uuid.New(), Name: "Acme", Domain: "acme.example.com"}}
+	repository := &fakeRepository{list: expected}
+	service := company.NewService(repository, nil)
+
+	companies, err := service.List(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, expected, companies)
+}
