@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,18 +11,42 @@ import (
 	migratepostgres "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
 
 	"github.com/PlatformSale/platform_sale/migrations"
 )
 
 func Migrate(dsn string) error {
-	return withMigrator(dsn, func(migrator *migrate.Migrate) error {
+	if err := withMigrator(dsn, func(migrator *migrate.Migrate) error {
 		if err := migrator.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 			return fmt.Errorf("apply migrations: %w", err)
 		}
 
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	return migrateRiver(context.Background(), dsn)
+}
+
+func migrateRiver(ctx context.Context, dsn string) error {
+	pool, err := NewPool(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	migrator, err := rivermigrate.New(riverpgxv5.New(pool), nil)
+	if err != nil {
+		return fmt.Errorf("create river migrator: %w", err)
+	}
+	if _, err := migrator.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return fmt.Errorf("apply river migrations: %w", err)
+	}
+
+	return nil
 }
 
 func Rollback(dsn string, steps int) error {

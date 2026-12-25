@@ -105,7 +105,7 @@ func TestServiceCreate(t *testing.T) {
 	assert.NotEqual(t, uuid.Nil, created.ID)
 	assert.Equal(t, companyID, created.CompanyID)
 	assert.Equal(t, "user@example.com", created.Email)
-	assert.Equal(t, user.StateInactive, created.State)
+	assert.Equal(t, user.StatePending, created.State)
 	assert.Equal(t, fixedNow, created.CreatedAt)
 	assert.Equal(t, fixedNow, created.UpdatedAt)
 	require.NotNil(t, repository.created)

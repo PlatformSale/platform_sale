@@ -77,6 +77,7 @@ func TestRepositoryCreateAndFetch(t *testing.T) {
 	created, err := repository.Create(ctx, company.Company{
 		Name:      "Acme Ltd",
 		Domain:    "acme.example.com",
+		State:     company.StateInactive,
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
@@ -85,6 +86,7 @@ func TestRepositoryCreateAndFetch(t *testing.T) {
 	assert.NotEqual(t, uuid.Nil, created.ID)
 	assert.Equal(t, "Acme Ltd", created.Name)
 	assert.Equal(t, "acme.example.com", created.Domain)
+	assert.Equal(t, company.StateInactive, created.State)
 	assert.True(t, now.Equal(created.CreatedAt))
 	assert.True(t, now.Equal(created.UpdatedAt))
 
@@ -93,12 +95,14 @@ func TestRepositoryCreateAndFetch(t *testing.T) {
 	assert.Equal(t, created.ID, foundByID.ID)
 	assert.Equal(t, created.Name, foundByID.Name)
 	assert.Equal(t, created.Domain, foundByID.Domain)
+	assert.Equal(t, company.StateInactive, foundByID.State)
 	assert.True(t, created.CreatedAt.Equal(foundByID.CreatedAt))
 	assert.True(t, created.UpdatedAt.Equal(foundByID.UpdatedAt))
 
 	foundByDomain, err := repository.GetByDomain(ctx, "ACME.EXAMPLE.COM")
 	require.NoError(t, err)
 	assert.Equal(t, created.ID, foundByDomain.ID)
+	assert.Equal(t, company.StateInactive, foundByDomain.State)
 }
 
 func TestRepositoryCreateDuplicateDomain(t *testing.T) {
@@ -109,6 +113,7 @@ func TestRepositoryCreateDuplicateDomain(t *testing.T) {
 	_, err := repository.Create(ctx, company.Company{
 		Name:      "First",
 		Domain:    "dup.example.com",
+		State:     company.StateInactive,
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
@@ -117,6 +122,7 @@ func TestRepositoryCreateDuplicateDomain(t *testing.T) {
 	second, err := repository.Create(ctx, company.Company{
 		Name:      "Second",
 		Domain:    "DUP.example.com",
+		State:     company.StateInactive,
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
@@ -149,6 +155,7 @@ func TestRepositoryList(t *testing.T) {
 	first, err := repository.Create(ctx, company.Company{
 		Name:      "Old",
 		Domain:    "old.example.com",
+		State:     company.StateInactive,
 		CreatedAt: older,
 		UpdatedAt: older,
 	})
@@ -157,6 +164,7 @@ func TestRepositoryList(t *testing.T) {
 	second, err := repository.Create(ctx, company.Company{
 		Name:      "New",
 		Domain:    "new.example.com",
+		State:     company.StateInactive,
 		CreatedAt: newer,
 		UpdatedAt: newer,
 	})
@@ -172,4 +180,33 @@ func TestRepositoryList(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page, 1)
 	assert.Equal(t, first.ID, page[0].ID)
+}
+
+func TestRepositoryUpdateState(t *testing.T) {
+	repository := setupRepository(t)
+	ctx := context.Background()
+	createdAt := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	updatedAt := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+
+	created, err := repository.Create(ctx, company.Company{
+		Name:      "Acme",
+		Domain:    "acme.example.com",
+		State:     company.StateInactive,
+		CreatedAt: createdAt,
+		UpdatedAt: createdAt,
+	})
+	require.NoError(t, err)
+
+	updated, err := repository.UpdateState(ctx, created.ID, company.StateInactive, company.StateActive, updatedAt)
+	require.NoError(t, err)
+	assert.Equal(t, company.StateActive, updated.State)
+	assert.True(t, createdAt.Equal(updated.CreatedAt))
+	assert.True(t, updatedAt.Equal(updated.UpdatedAt))
+
+	stale, err := repository.UpdateState(ctx, created.ID, company.StateInactive, company.StateActive, updatedAt)
+	require.ErrorIs(t, err, company.ErrStateConflict)
+	assert.Nil(t, stale)
+
+	_, err = repository.UpdateState(ctx, uuid.New(), company.StateInactive, company.StateActive, updatedAt)
+	require.ErrorIs(t, err, company.ErrNotFound)
 }

@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
@@ -21,9 +21,9 @@ type Repository struct {
 	queries *Queries
 }
 
-func NewRepository(pool *pgxpool.Pool) *Repository {
+func NewRepository(db DBTX) *Repository {
 	return &Repository{
-		queries: New(pool),
+		queries: New(db),
 	}
 }
 
@@ -31,6 +31,7 @@ func (r *Repository) Create(ctx context.Context, c company.Company) (*company.Co
 	row, err := r.queries.CreateCompany(ctx, CreateCompanyParams{
 		Name:      c.Name,
 		Domain:    c.Domain,
+		State:     string(c.State),
 		CreatedAt: c.CreatedAt,
 		UpdatedAt: c.UpdatedAt,
 	})
@@ -98,11 +99,39 @@ func (r *Repository) List(ctx context.Context, limit, offset int) ([]company.Com
 	return companies, nil
 }
 
+func (r *Repository) UpdateState(ctx context.Context, id uuid.UUID, currentState, nextState company.State, updatedAt time.Time) (*company.Company, error) {
+	row, err := r.queries.UpdateCompanyState(ctx, UpdateCompanyStateParams{
+		NextState:    string(nextState),
+		UpdatedAt:    updatedAt,
+		ID:           id,
+		CurrentState: string(currentState),
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, getErr := r.queries.GetCompanyByID(ctx, id); getErr != nil {
+				if errors.Is(getErr, pgx.ErrNoRows) {
+					return nil, company.ErrNotFound
+				}
+
+				return nil, fmt.Errorf("get company by id: %w", getErr)
+			}
+
+			return nil, company.ErrStateConflict
+		}
+
+		return nil, fmt.Errorf("update company state: %w", err)
+	}
+
+	updated := toDomain(row)
+	return &updated, nil
+}
+
 func toDomain(row Company) company.Company {
 	return company.Company{
 		ID:        row.ID,
 		Name:      row.Name,
 		Domain:    row.Domain,
+		State:     company.State(row.State),
 		CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt,
 	}

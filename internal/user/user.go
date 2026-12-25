@@ -42,7 +42,7 @@ func New(companyID uuid.UUID, email string, now time.Time) (*User, error) {
 	return &User{
 		CompanyID: companyID,
 		Email:     normalizedEmail,
-		State:     StateInactive,
+		State:     StatePending,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}, nil

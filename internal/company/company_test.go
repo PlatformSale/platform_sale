@@ -25,6 +25,7 @@ func TestNew(t *testing.T) {
 
 		assert.Equal(t, "Acme Ltd", c.Name)
 		assert.Equal(t, "acme.example.com", c.Domain)
+		assert.Equal(t, company.StatePending, c.State)
 		assert.Equal(t, now.UTC(), c.CreatedAt)
 		assert.Equal(t, now.UTC(), c.UpdatedAt)
 		assert.Equal(t, uuid.Nil, c.ID)

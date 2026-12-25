@@ -14,15 +14,21 @@ import (
 )
 
 type fakeRepository struct {
-	created    *company.Company
-	createErr  error
-	byID       *company.Company
-	byIDErr    error
-	byDomain   *company.Company
-	domainErr  error
-	lastDomain string
-	list       []company.Company
-	listErr    error
+	created      *company.Company
+	createErr    error
+	byID         *company.Company
+	byIDErr      error
+	byDomain     *company.Company
+	domainErr    error
+	lastDomain   string
+	list         []company.Company
+	listErr      error
+	updated      *company.Company
+	updateErr    error
+	lastUpdateID uuid.UUID
+	lastFrom     company.State
+	lastTo       company.State
+	lastUpdated  time.Time
 }
 
 func (f *fakeRepository) Create(_ context.Context, c company.Company) (*company.Company, error) {
@@ -58,6 +64,18 @@ func (f *fakeRepository) List(_ context.Context, _, _ int) ([]company.Company, e
 	}
 
 	return f.list, nil
+}
+
+func (f *fakeRepository) UpdateState(_ context.Context, id uuid.UUID, currentState, nextState company.State, updatedAt time.Time) (*company.Company, error) {
+	f.lastUpdateID = id
+	f.lastFrom = currentState
+	f.lastTo = nextState
+	f.lastUpdated = updatedAt
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+
+	return f.updated, nil
 }
 
 func TestServiceCreate(t *testing.T) {
@@ -143,6 +161,38 @@ func TestServiceList(t *testing.T) {
 	companies, err := service.List(context.Background(), 10, 0)
 	require.NoError(t, err)
 	assert.Equal(t, expected, companies)
+}
+
+func TestServiceTransitionState(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+	id := uuid.New()
+	existing := &company.Company{ID: id, Name: "Acme", Domain: "acme.example.com", State: company.StateInactive}
+	updated := &company.Company{ID: id, Name: "Acme", Domain: "acme.example.com", State: company.StateActive, UpdatedAt: fixedNow}
+	repository := &fakeRepository{byID: existing, updated: updated}
+	service := company.NewService(repository, func() time.Time { return fixedNow })
+
+	result, err := service.TransitionState(context.Background(), id, company.StateActive)
+	require.NoError(t, err)
+	assert.Equal(t, updated, result)
+	assert.Equal(t, id, repository.lastUpdateID)
+	assert.Equal(t, company.StateInactive, repository.lastFrom)
+	assert.Equal(t, company.StateActive, repository.lastTo)
+	assert.Equal(t, fixedNow, repository.lastUpdated)
+}
+
+func TestServiceTransitionStateRejectsInvalidTransition(t *testing.T) {
+	t.Parallel()
+
+	id := uuid.New()
+	existing := &company.Company{ID: id, State: company.StateActive}
+	repository := &fakeRepository{byID: existing}
+	service := company.NewService(repository, nil)
+
+	_, err := service.TransitionState(context.Background(), id, company.StateActive)
+	require.ErrorIs(t, err, company.ErrInvalidTransition)
+	assert.Equal(t, uuid.Nil, repository.lastUpdateID)
 }
 
 func TestServiceListRejectsInvalidPagination(t *testing.T) {
