@@ -86,6 +86,7 @@ func createCompany(t *testing.T, repository *companypostgres.Repository, name, d
 	created, err := repository.Create(context.Background(), company.Company{
 		Name:      name,
 		Domain:    domain,
+		State:     company.StateInactive,
 		CreatedAt: now,
 		UpdatedAt: now,
 	})

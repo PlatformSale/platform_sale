@@ -15,6 +15,7 @@ type Repository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*Company, error)
 	GetByDomain(ctx context.Context, domain string) (*Company, error)
 	List(ctx context.Context, limit, offset int) ([]Company, error)
+	UpdateState(ctx context.Context, id uuid.UUID, currentState, nextState State, updatedAt time.Time) (*Company, error)
 }
 
 type Service struct {
@@ -66,4 +67,20 @@ func (s *Service) List(ctx context.Context, limit, offset int) ([]Company, error
 	}
 
 	return s.repository.List(ctx, limit, offset)
+}
+
+func (s *Service) TransitionState(ctx context.Context, id uuid.UUID, next State) (*Company, error) {
+	c, err := s.repository.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	currentState := c.State
+	if err := c.Transition(next); err != nil {
+		return nil, err
+	}
+
+	c.UpdatedAt = s.now().UTC()
+
+	return s.repository.UpdateState(ctx, c.ID, currentState, c.State, c.UpdatedAt)
 }

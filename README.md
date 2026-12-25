@@ -24,13 +24,29 @@ The project is developed inside a Dev Container that bundles Go, PostgreSQL and 
 
 Run from the Dev Container:
 
-- Apply migrations: `go run ./cmd/migrate`
+- Apply migrations: `go run ./cmd/migrate` (applies both application and River migrations)
 - Roll back the last migration: `go run ./cmd/rollback` (use `-steps N` to roll back more)
+- Start the HTTP server and River worker: `go run ./cmd/server`
 - Regenerate database code after changing SQL: `go tool sqlc generate`
 - Run tests: `go test ./...` (PostgreSQL integration tests use `DB_*` and are skipped when `DB_HOST` is unset)
 - Run linter: `golangci-lint run ./...`
 
 Configuration is read from environment variables: `DB_HOST`, `DB_PORT` (default `5432`), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSLMODE` (default `disable`).
+
+The HTTP server additionally reads:
+
+- `HTTP_ADDR` (default `:8080`)
+- `HTTP_READ_HEADER_TIMEOUT` (default `5s`)
+- `HTTP_READ_TIMEOUT` (default `15s`)
+- `HTTP_WRITE_TIMEOUT` (default `30s`)
+- `HTTP_IDLE_TIMEOUT` (default `60s`)
+- `PLATFORM_DOMAIN` (required) — the main domain used for company subdomains and host-based routing
+- `BASE_URL` (default `https://<PLATFORM_DOMAIN>`) — public URL used to build confirmation links
+- `TOKEN_SECRET` (required, at least 32 bytes) — signing key for confirmation tokens and CSRF cookies
+- `TOKEN_SECRET_OLD` (optional) — previous signing key accepted during rotation
+- `COOKIE_SECURE` (default `true`) — set to `false` for local plain-HTTP development
+
+The company registration flow lives under `/join` on the platform domain (`/join/welcome`, `/join/confirm`). Confirmation emails are queued in River and sent by the worker started in `cmd/server`; the email sender currently writes them to the application log.
 
 ## License
 

@@ -21,8 +21,9 @@ func TestStateTransitions(t *testing.T) {
 			from user.State
 			to   user.State
 		}{
-			{from: user.StateInactive, to: user.StateActive},
+			{from: user.StatePending, to: user.StateActive},
 			{from: user.StateActive, to: user.StateInactive},
+			{from: user.StateInactive, to: user.StateActive},
 		}
 
 		for _, tc := range cases {
@@ -35,10 +36,17 @@ func TestStateTransitions(t *testing.T) {
 	t.Run("rejects same-state transitions", func(t *testing.T) {
 		t.Parallel()
 
-		for _, state := range []user.State{user.StateInactive, user.StateActive} {
+		for _, state := range []user.State{user.StatePending, user.StateInactive, user.StateActive} {
 			_, err := state.Transition(state)
 			require.ErrorIs(t, err, user.ErrInvalidTransition)
 		}
+	})
+
+	t.Run("rejects pending to inactive transition", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := user.StatePending.Transition(user.StateInactive)
+		require.ErrorIs(t, err, user.ErrInvalidTransition)
 	})
 
 	t.Run("rejects unknown states", func(t *testing.T) {
@@ -57,7 +65,7 @@ func TestUserTransition(t *testing.T) {
 
 	u, err := user.New(uuid.New(), "user@example.com", time.Now())
 	require.NoError(t, err)
-	assert.Equal(t, user.StateInactive, u.State)
+	assert.Equal(t, user.StatePending, u.State)
 
 	require.NoError(t, u.Transition(user.StateActive))
 	assert.Equal(t, user.StateActive, u.State)
@@ -65,7 +73,10 @@ func TestUserTransition(t *testing.T) {
 	require.NoError(t, u.Transition(user.StateInactive))
 	assert.Equal(t, user.StateInactive, u.State)
 
-	err = u.Transition(user.StateInactive)
+	require.NoError(t, u.Transition(user.StateActive))
+	assert.Equal(t, user.StateActive, u.State)
+
+	err = u.Transition(user.StateActive)
 	require.ErrorIs(t, err, user.ErrInvalidTransition)
-	assert.Equal(t, user.StateInactive, u.State)
+	assert.Equal(t, user.StateActive, u.State)
 }

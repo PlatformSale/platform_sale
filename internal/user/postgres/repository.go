@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
 	"github.com/PlatformSale/platform_sale/internal/user"
@@ -25,9 +24,9 @@ type Repository struct {
 	queries *Queries
 }
 
-func NewRepository(pool *pgxpool.Pool) *Repository {
+func NewRepository(db DBTX) *Repository {
 	return &Repository{
-		queries: New(pool),
+		queries: New(db),
 	}
 }
 

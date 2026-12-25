@@ -13,14 +13,15 @@ import (
 )
 
 const createCompany = `-- name: CreateCompany :one
-INSERT INTO companies (name, domain, created_at, updated_at)
-VALUES ($1, $2, $3, $4)
-RETURNING id, name, domain, created_at, updated_at
+INSERT INTO companies (name, domain, state, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, name, domain, created_at, updated_at, state
 `
 
 type CreateCompanyParams struct {
 	Name      string
 	Domain    string
+	State     string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -29,6 +30,7 @@ func (q *Queries) CreateCompany(ctx context.Context, arg CreateCompanyParams) (C
 	row := q.db.QueryRow(ctx, createCompany,
 		arg.Name,
 		arg.Domain,
+		arg.State,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -39,12 +41,13 @@ func (q *Queries) CreateCompany(ctx context.Context, arg CreateCompanyParams) (C
 		&i.Domain,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.State,
 	)
 	return i, err
 }
 
 const getCompanyByDomain = `-- name: GetCompanyByDomain :one
-SELECT id, name, domain, created_at, updated_at
+SELECT id, name, domain, created_at, updated_at, state
 FROM companies
 WHERE lower(domain) = lower($1)
 `
@@ -58,12 +61,13 @@ func (q *Queries) GetCompanyByDomain(ctx context.Context, lower string) (Company
 		&i.Domain,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.State,
 	)
 	return i, err
 }
 
 const getCompanyByID = `-- name: GetCompanyByID :one
-SELECT id, name, domain, created_at, updated_at
+SELECT id, name, domain, created_at, updated_at, state
 FROM companies
 WHERE id = $1
 `
@@ -77,12 +81,13 @@ func (q *Queries) GetCompanyByID(ctx context.Context, id uuid.UUID) (Company, er
 		&i.Domain,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.State,
 	)
 	return i, err
 }
 
 const listCompanies = `-- name: ListCompanies :many
-SELECT id, name, domain, created_at, updated_at
+SELECT id, name, domain, created_at, updated_at, state
 FROM companies
 ORDER BY created_at DESC, id
 LIMIT $1 OFFSET $2
@@ -108,6 +113,7 @@ func (q *Queries) ListCompanies(ctx context.Context, arg ListCompaniesParams) ([
 			&i.Domain,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.State,
 		); err != nil {
 			return nil, err
 		}
@@ -117,4 +123,37 @@ func (q *Queries) ListCompanies(ctx context.Context, arg ListCompaniesParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateCompanyState = `-- name: UpdateCompanyState :one
+UPDATE companies
+SET state = $1, updated_at = $2
+WHERE id = $3 AND state = $4
+RETURNING id, name, domain, created_at, updated_at, state
+`
+
+type UpdateCompanyStateParams struct {
+	NextState    string
+	UpdatedAt    time.Time
+	ID           uuid.UUID
+	CurrentState string
+}
+
+func (q *Queries) UpdateCompanyState(ctx context.Context, arg UpdateCompanyStateParams) (Company, error) {
+	row := q.db.QueryRow(ctx, updateCompanyState,
+		arg.NextState,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.CurrentState,
+	)
+	var i Company
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Domain,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.State,
+	)
+	return i, err
 }

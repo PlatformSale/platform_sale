@@ -21,6 +21,7 @@ type Company struct {
 	ID        uuid.UUID
 	Name      string
 	Domain    string
+	State     State
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -41,9 +42,20 @@ func New(name, domain string, now time.Time) (*Company, error) {
 	return &Company{
 		Name:      normalizedName,
 		Domain:    normalizedDomain,
+		State:     StatePending,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}, nil
+}
+
+func (c *Company) Transition(next State) error {
+	nextState, err := c.State.Transition(next)
+	if err != nil {
+		return err
+	}
+
+	c.State = nextState
+	return nil
 }
 
 func NormalizeName(raw string) (string, error) {

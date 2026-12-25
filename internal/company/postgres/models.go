@@ -16,4 +16,5 @@ type Company struct {
 	Domain    string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	State     string
 }

@@ -26,7 +26,7 @@ func TestNew(t *testing.T) {
 
 		assert.Equal(t, companyID, u.CompanyID)
 		assert.Equal(t, "user@example.com", u.Email)
-		assert.Equal(t, user.StateInactive, u.State)
+		assert.Equal(t, user.StatePending, u.State)
 		assert.Equal(t, now.UTC(), u.CreatedAt)
 		assert.Equal(t, now.UTC(), u.UpdatedAt)
 		assert.Equal(t, uuid.Nil, u.ID)

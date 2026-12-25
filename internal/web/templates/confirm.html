@@ -1,0 +1,11 @@
+{{define "content"}}
+<h1>{{.Heading}}</h1>
+<p>{{.Message}}</p>
+{{if .CanConfirm}}
+<form method="post" action="/join/confirm">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="token" value="{{.Token}}">
+  <button type="submit">Confirm email</button>
+</form>
+{{end}}
+{{end}}

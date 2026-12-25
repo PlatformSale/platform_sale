@@ -5,13 +5,15 @@ import "fmt"
 type State string
 
 const (
+	StatePending  State = "pending"
 	StateInactive State = "inactive"
 	StateActive   State = "active"
 )
 
 var stateTransitions = map[State][]State{
-	StateInactive: {StateActive},
+	StatePending:  {StateActive},
 	StateActive:   {StateInactive},
+	StateInactive: {StateActive},
 }
 
 func (s State) IsValid() bool {

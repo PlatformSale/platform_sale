@@ -1,0 +1,23 @@
+{{define "content"}}
+<h1>Register your company</h1>
+{{if .GeneralError}}<p class="error">{{.GeneralError}}</p>{{end}}
+<form method="post" action="/join/welcome" novalidate>
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <label>
+    Company name
+    <input type="text" name="company_name" value="{{.CompanyName}}" required maxlength="255">
+    {{if .Errors.CompanyName}}<span class="error">{{.Errors.CompanyName}}</span>{{end}}
+  </label>
+  <label>
+    Subdomain
+    <input type="text" name="subdomain" value="{{.Subdomain}}" required maxlength="63" autocapitalize="none" spellcheck="false">
+    {{if .Errors.Subdomain}}<span class="error">{{.Errors.Subdomain}}</span>{{end}}
+  </label>
+  <label>
+    Owner email
+    <input type="email" name="email" value="{{.Email}}" required maxlength="254">
+    {{if .Errors.Email}}<span class="error">{{.Errors.Email}}</span>{{end}}
+  </label>
+  <button type="submit">Create company</button>
+</form>
+{{end}}
