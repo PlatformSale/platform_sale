@@ -129,6 +129,36 @@ func TestWelcomeForm(t *testing.T) {
 	assert.Contains(t, body, cookie.Value)
 }
 
+func TestWelcomeFormReusesCSRFToken(t *testing.T) {
+	t.Parallel()
+
+	_, engine, _, _ := setupHandler(t)
+
+	get := func(cookies ...*http.Cookie) (*httptest.ResponseRecorder, []*http.Cookie) {
+		req := httptest.NewRequest(http.MethodGet, "/join/welcome", nil)
+		for _, cookie := range cookies {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec, rec.Result().Cookies()
+	}
+
+	rec1, cookies1 := get()
+	require.Len(t, cookies1, 1)
+	cookie1 := cookies1[0]
+	assert.Contains(t, rec1.Body.String(), cookie1.Value)
+
+	rec2, cookies2 := get(cookie1)
+	require.Empty(t, cookies2)
+	assert.Contains(t, rec2.Body.String(), cookie1.Value)
+
+	form := welcomeForm()
+	form.Set("csrf_token", cookie1.Value)
+	rec3 := postForm(engine, "/join/welcome", form, cookie1)
+	require.Equal(t, http.StatusSeeOther, rec3.Code)
+}
+
 func welcomeForm() url.Values {
 	return url.Values{
 		"company_name": {"Acme"},
