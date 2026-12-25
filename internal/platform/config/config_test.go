@@ -19,11 +19,13 @@ func TestLoad(t *testing.T) {
 		t.Setenv("DB_PASSWORD", "secret")
 		t.Setenv("DB_NAME", "platform_sale_development")
 		t.Setenv("DB_SSLMODE", "")
+		t.Setenv("DB_LOG_QUERIES", "")
 
 		cfg, err := config.Load()
 		require.NoError(t, err)
 
 		assert.Equal(t, "postgres://postgres:secret@postgres:5432/platform_sale_development?sslmode=disable", cfg.Database.DSN())
+		assert.False(t, cfg.Database.LogQueries)
 	})
 
 	t.Run("uses configured values", func(t *testing.T) {
@@ -33,11 +35,23 @@ func TestLoad(t *testing.T) {
 		t.Setenv("DB_PASSWORD", "p@ss word")
 		t.Setenv("DB_NAME", "platform_sale_test")
 		t.Setenv("DB_SSLMODE", "require")
+		t.Setenv("DB_LOG_QUERIES", "true")
 
 		cfg, err := config.Load()
 		require.NoError(t, err)
 
 		assert.Equal(t, "postgres://app:p%40ss%20word@db.internal:6432/platform_sale_test?sslmode=require", cfg.Database.DSN())
+		assert.True(t, cfg.Database.LogQueries)
+	})
+
+	t.Run("rejects invalid query logging flag", func(t *testing.T) {
+		t.Setenv("DB_HOST", "postgres")
+		t.Setenv("DB_USER", "postgres")
+		t.Setenv("DB_NAME", "platform_sale_development")
+		t.Setenv("DB_LOG_QUERIES", "maybe")
+
+		_, err := config.Load()
+		require.Error(t, err)
 	})
 
 	t.Run("requires database settings", func(t *testing.T) {
