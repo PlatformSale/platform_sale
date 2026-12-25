@@ -5,7 +5,7 @@
 <form method="post" action="/join/confirm">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="token" value="{{.Token}}">
-  <button type="submit">Confirm email</button>
+  <button type="submit">{{.T "join.confirm.submit"}}</button>
 </form>
 {{end}}
 {{end}}

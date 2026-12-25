@@ -16,6 +16,7 @@ import (
 
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
+	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
 	"github.com/PlatformSale/platform_sale/internal/platform/securetoken"
 	"github.com/PlatformSale/platform_sale/internal/registration"
 	"github.com/PlatformSale/platform_sale/internal/web"
@@ -66,8 +67,11 @@ func setupHandler(t *testing.T) (*web.Handler, *gin.Engine, *csrf.Codec, *fakeSe
 	codec, err := csrf.New([][]byte{testKey}, time.Hour, func() time.Time { return now })
 	require.NoError(t, err)
 
+	translations, err := i18n.New()
+	require.NoError(t, err)
+
 	service := &fakeService{}
-	handler, err := web.New(service, codec, false)
+	handler, err := web.New(service, codec, translations, false)
 	require.NoError(t, err)
 
 	engine := gin.New()
@@ -107,6 +111,7 @@ func TestWelcomeForm(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	body := rec.Body.String()
+	assert.Contains(t, body, `<html lang="en">`)
 	assert.Contains(t, body, `name="company_name"`)
 	assert.Contains(t, body, `name="subdomain"`)
 	assert.Contains(t, body, `name="email"`)

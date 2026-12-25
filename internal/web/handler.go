@@ -14,6 +14,7 @@ import (
 
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
+	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
 	"github.com/PlatformSale/platform_sale/internal/platform/securetoken"
 	"github.com/PlatformSale/platform_sale/internal/registration"
 	"github.com/PlatformSale/platform_sale/internal/user"
@@ -34,16 +35,20 @@ type RegistrationService interface {
 type Handler struct {
 	registrations RegistrationService
 	csrf          *csrf.Codec
+	translations  *i18n.Bundle
 	cookieSecure  bool
 	templates     map[string]*template.Template
 }
 
-func New(registrations RegistrationService, csrfCodec *csrf.Codec, cookieSecure bool) (*Handler, error) {
+func New(registrations RegistrationService, csrfCodec *csrf.Codec, translations *i18n.Bundle, cookieSecure bool) (*Handler, error) {
 	if registrations == nil {
 		return nil, errors.New("registration service is required")
 	}
 	if csrfCodec == nil {
 		return nil, errors.New("csrf codec is required")
+	}
+	if translations == nil {
+		return nil, errors.New("translations are required")
 	}
 
 	templates, err := parseTemplates()
@@ -54,6 +59,7 @@ func New(registrations RegistrationService, csrfCodec *csrf.Codec, cookieSecure 
 	return &Handler{
 		registrations: registrations,
 		csrf:          csrfCodec,
+		translations:  translations,
 		cookieSecure:  cookieSecure,
 		templates:     templates,
 	}, nil
@@ -98,6 +104,15 @@ func (h *Handler) RegisterRoutes(engine *gin.Engine) error {
 	return nil
 }
 
+type pageData struct {
+	Lang      string
+	localizer *i18n.Localizer
+}
+
+func (d pageData) T(messageID string, templateData ...any) string {
+	return d.localizer.T(messageID, templateData...)
+}
+
 type welcomeErrors struct {
 	CompanyName string
 	Subdomain   string
@@ -105,6 +120,7 @@ type welcomeErrors struct {
 }
 
 type welcomeData struct {
+	pageData
 	Title        string
 	CompanyName  string
 	Subdomain    string
@@ -115,6 +131,7 @@ type welcomeData struct {
 }
 
 type messageData struct {
+	pageData
 	Title    string
 	Heading  string
 	Message  string
@@ -123,6 +140,7 @@ type messageData struct {
 }
 
 type confirmData struct {
+	pageData
 	Title      string
 	Heading    string
 	Message    string
@@ -131,36 +149,50 @@ type confirmData struct {
 	CanConfirm bool
 }
 
+func newPageData(localizer *i18n.Localizer) pageData {
+	return pageData{
+		Lang:      localizer.Language(),
+		localizer: localizer,
+	}
+}
+
+func (h *Handler) localizer() *i18n.Localizer {
+	return h.translations.DefaultLocalizer()
+}
+
 func (h *Handler) welcomeForm(c *gin.Context) {
 	csrfToken, err := h.issueCSRF(c)
 	if err != nil {
 		slog.Error("issue csrf token", "error", err)
-		h.renderMessage(c, http.StatusInternalServerError, "Something went wrong", "Could not load the registration form. Please try again.")
+		h.renderMessage(c, http.StatusInternalServerError, "error.something_went_wrong", "join.welcome.load_error")
 		return
 	}
 
+	localizer := h.localizer()
 	h.render(c, http.StatusOK, "welcome", welcomeData{
-		Title:     "Register your company",
+		pageData:  newPageData(localizer),
+		Title:     localizer.T("join.welcome.title"),
 		CSRFToken: csrfToken,
 	})
 }
 
 func (h *Handler) welcomeSubmit(c *gin.Context) {
 	if err := c.Request.ParseForm(); err != nil {
-		h.renderMessage(c, http.StatusBadRequest, "Invalid request", "Could not read the submitted form.")
-		return
-	}
-	if !h.validateCSRF(c) {
-		h.render(c, http.StatusForbidden, "message", messageData{
-			Title:    "Session expired",
-			Heading:  "Session expired",
-			Message:  "Please reload the form and try again.",
-			LinkHref: "/join/welcome",
-			LinkText: "Back to the form",
-		})
+		h.renderMessage(c, http.StatusBadRequest, "join.invalid_request.title", "join.invalid_request.message")
 		return
 	}
 
+	if !h.validateCSRF(c) {
+		h.renderMessageWithLink(c, http.StatusForbidden,
+			"join.session_expired.title",
+			"join.welcome.session_expired.message",
+			"/join/welcome",
+			"join.welcome.back_to_form",
+		)
+		return
+	}
+
+	localizer := h.localizer()
 	input := registration.RegisterInput{
 		CompanyName: c.PostForm("company_name"),
 		Subdomain:   c.PostForm("subdomain"),
@@ -170,7 +202,8 @@ func (h *Handler) welcomeSubmit(c *gin.Context) {
 
 	if _, err := h.registrations.Register(c.Request.Context(), input); err != nil {
 		data := welcomeData{
-			Title:       "Register your company",
+			pageData:    newPageData(localizer),
+			Title:       localizer.T("join.welcome.title"),
 			CompanyName: input.CompanyName,
 			Subdomain:   input.Subdomain,
 			Email:       input.Email,
@@ -180,18 +213,18 @@ func (h *Handler) welcomeSubmit(c *gin.Context) {
 
 		switch {
 		case errors.Is(err, company.ErrInvalidName):
-			data.Errors.CompanyName = "Enter a valid company name."
+			data.Errors.CompanyName = localizer.T("join.welcome.error.company_name_invalid")
 		case errors.Is(err, company.ErrSubdomainReserved):
-			data.Errors.Subdomain = "This subdomain is reserved."
+			data.Errors.Subdomain = localizer.T("join.welcome.error.subdomain_reserved")
 		case errors.Is(err, company.ErrDomainTaken):
-			data.Errors.Subdomain = "This subdomain is already taken."
+			data.Errors.Subdomain = localizer.T("join.welcome.error.subdomain_taken")
 		case errors.Is(err, company.ErrInvalidDomain):
-			data.Errors.Subdomain = "Use only lowercase letters, digits and hyphens."
+			data.Errors.Subdomain = localizer.T("join.welcome.error.subdomain_invalid")
 		case errors.Is(err, user.ErrInvalidEmail):
-			data.Errors.Email = "Enter a valid email address."
+			data.Errors.Email = localizer.T("join.welcome.error.email_invalid")
 		default:
 			slog.Error("register company", "error", err)
-			data.GeneralError = "Could not create the company. Please try again."
+			data.GeneralError = localizer.T("join.welcome.error.generic")
 			status = http.StatusInternalServerError
 		}
 
@@ -203,7 +236,7 @@ func (h *Handler) welcomeSubmit(c *gin.Context) {
 }
 
 func (h *Handler) welcomeSent(c *gin.Context) {
-	h.renderMessage(c, http.StatusOK, "Check your email", "We sent a confirmation link to your email address. Open it to activate your company.")
+	h.renderMessage(c, http.StatusOK, "join.welcome_sent.heading", "join.welcome_sent.message")
 }
 
 func (h *Handler) confirmPage(c *gin.Context) {
@@ -220,14 +253,17 @@ func (h *Handler) confirmPage(c *gin.Context) {
 	csrfToken, err := h.issueCSRF(c)
 	if err != nil {
 		slog.Error("issue csrf token", "error", err)
-		h.renderMessage(c, http.StatusInternalServerError, "Something went wrong", "Could not load the confirmation page. Please try again.")
+		h.renderMessage(c, http.StatusInternalServerError, "error.something_went_wrong", "join.confirm.load_error")
 		return
 	}
 
+	localizer := h.localizer()
+	title := localizer.T("join.confirm.title")
 	h.render(c, http.StatusOK, "confirm", confirmData{
-		Title:      "Confirm your email",
-		Heading:    "Confirm your email",
-		Message:    "Click the button below to activate your company and account.",
+		pageData:   newPageData(localizer),
+		Title:      title,
+		Heading:    title,
+		Message:    localizer.T("join.confirm.message"),
 		Token:      token,
 		CSRFToken:  csrfToken,
 		CanConfirm: true,
@@ -236,11 +272,11 @@ func (h *Handler) confirmPage(c *gin.Context) {
 
 func (h *Handler) confirmSubmit(c *gin.Context) {
 	if err := c.Request.ParseForm(); err != nil {
-		h.renderMessage(c, http.StatusBadRequest, "Invalid request", "Could not read the submitted form.")
+		h.renderMessage(c, http.StatusBadRequest, "join.invalid_request.title", "join.invalid_request.message")
 		return
 	}
 	if !h.validateCSRF(c) {
-		h.renderMessage(c, http.StatusForbidden, "Session expired", "Please reload the confirmation page from your email and try again.")
+		h.renderMessage(c, http.StatusForbidden, "join.session_expired.title", "join.confirm.session_expired.message")
 		return
 	}
 
@@ -257,7 +293,7 @@ func (h *Handler) confirmSubmit(c *gin.Context) {
 		}
 
 		slog.Error("confirm registration", "error", err)
-		h.renderMessage(c, http.StatusInternalServerError, "Something went wrong", "Could not confirm your email. Please try again later.")
+		h.renderMessage(c, http.StatusInternalServerError, "error.something_went_wrong", "join.confirm.error")
 		return
 	}
 
@@ -265,19 +301,22 @@ func (h *Handler) confirmSubmit(c *gin.Context) {
 }
 
 func (h *Handler) confirmedPage(c *gin.Context) {
-	h.renderMessage(c, http.StatusOK, "Email confirmed", "Your company and account are now active.")
+	h.renderMessage(c, http.StatusOK, "join.confirmed.heading", "join.confirmed.message")
 }
 
 func (h *Handler) renderInvalidConfirm(c *gin.Context, err error) {
-	message := "This confirmation link is invalid."
+	messageID := "join.confirm.invalid.message"
 	if errors.Is(err, securetoken.ErrExpired) {
-		message = "This confirmation link has expired."
+		messageID = "join.confirm.expired.message"
 	}
 
+	localizer := h.localizer()
+	title := localizer.T("join.confirm.invalid.title")
 	h.render(c, http.StatusBadRequest, "confirm", confirmData{
-		Title:      "Invalid confirmation link",
-		Heading:    "Invalid confirmation link",
-		Message:    message,
+		pageData:   newPageData(localizer),
+		Title:      title,
+		Heading:    title,
+		Message:    localizer.T(messageID),
 		CanConfirm: false,
 	})
 }
@@ -318,26 +357,39 @@ func (h *Handler) validateCSRF(c *gin.Context) bool {
 	return h.csrf.Check(cookie, c.PostForm(csrfFormField)) == nil
 }
 
-func (h *Handler) renderMessage(c *gin.Context, status int, heading, message string) {
-	h.render(c, status, "message", messageData{
-		Title:   heading,
-		Heading: heading,
-		Message: message,
-	})
+func (h *Handler) renderMessage(c *gin.Context, status int, titleID, messageID string) {
+	h.renderMessageWithLink(c, status, titleID, messageID, "", "")
+}
+
+func (h *Handler) renderMessageWithLink(c *gin.Context, status int, titleID, messageID, linkHref, linkTextID string) {
+	localizer := h.localizer()
+	title := localizer.T(titleID)
+	data := messageData{
+		pageData: newPageData(localizer),
+		Title:    title,
+		Heading:  title,
+		Message:  localizer.T(messageID),
+	}
+	if linkHref != "" {
+		data.LinkHref = linkHref
+		data.LinkText = localizer.T(linkTextID)
+	}
+
+	h.render(c, status, "message", data)
 }
 
 func (h *Handler) render(c *gin.Context, status int, page string, data any) {
 	tmpl, ok := h.templates[page]
 	if !ok {
 		slog.Error("render template", "page", page, "error", "template not found")
-		c.String(http.StatusInternalServerError, "internal server error")
+		c.String(http.StatusInternalServerError, h.localizer().T("error.internal"))
 		return
 	}
 
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		slog.Error("render template", "page", page, "error", err)
-		c.String(http.StatusInternalServerError, "internal server error")
+		c.String(http.StatusInternalServerError, h.localizer().T("error.internal"))
 		return
 	}
 
