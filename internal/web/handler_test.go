@@ -124,19 +124,22 @@ func TestWelcomeForm(t *testing.T) {
 	assert.Contains(t, body, cookie.Value)
 }
 
-func TestWelcomeSubmitRejectsCSRF(t *testing.T) {
-	t.Parallel()
-
-	form := url.Values{
+func welcomeForm() url.Values {
+	return url.Values{
 		"company_name": {"Acme"},
 		"subdomain":    {"acme"},
 		"email":        {"owner@example.com"},
 	}
+}
+
+func TestWelcomeSubmitRejectsCSRF(t *testing.T) {
+	t.Parallel()
 
 	t.Run("missing cookie", func(t *testing.T) {
 		t.Parallel()
 
 		_, engine, _, service := setupHandler(t)
+		form := welcomeForm()
 		form.Set("csrf_token", "token")
 		rec := postForm(engine, "/join/welcome", form)
 
@@ -150,7 +153,7 @@ func TestWelcomeSubmitRejectsCSRF(t *testing.T) {
 
 		_, engine, codec, service := setupHandler(t)
 		cookie := csrfCookie(t, codec)
-		rec := postForm(engine, "/join/welcome", form, cookie)
+		rec := postForm(engine, "/join/welcome", welcomeForm(), cookie)
 
 		require.Equal(t, http.StatusForbidden, rec.Code)
 		assert.Equal(t, 0, service.registerCalls)
@@ -162,6 +165,7 @@ func TestWelcomeSubmitRejectsCSRF(t *testing.T) {
 		_, engine, codec, service := setupHandler(t)
 		cookie := csrfCookie(t, codec)
 		other := csrfCookie(t, codec)
+		form := welcomeForm()
 		form.Set("csrf_token", other.Value)
 		rec := postForm(engine, "/join/welcome", form, cookie)
 
