@@ -330,6 +330,10 @@ func isInvalidConfirmToken(err error) bool {
 }
 
 func (h *Handler) issueCSRF(c *gin.Context) (string, error) {
+	if cookie, err := c.Cookie(csrfCookieName); err == nil && h.csrf.Verify(cookie) == nil {
+		return cookie, nil
+	}
+
 	value, err := h.csrf.Issue()
 	if err != nil {
 		return "", err
