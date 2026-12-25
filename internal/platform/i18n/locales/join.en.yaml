@@ -1,0 +1,42 @@
+join:
+  invalid_request:
+    title: Invalid request
+    message: Could not read the submitted form.
+  session_expired:
+    title: Session expired
+  welcome:
+    title: Register your company
+    company_name: Company name
+    subdomain: Subdomain
+    email: Owner email
+    submit: Create company
+    load_error: Could not load the registration form. Please try again.
+    session_expired:
+      message: Please reload the form and try again.
+    back_to_form: Back to the form
+    error:
+      company_name_invalid: Enter a valid company name.
+      subdomain_reserved: This subdomain is reserved.
+      subdomain_taken: This subdomain is already taken.
+      subdomain_invalid: Use only lowercase letters, digits and hyphens.
+      email_invalid: Enter a valid email address.
+      generic: Could not create the company. Please try again.
+  welcome_sent:
+    heading: Check your email
+    message: We sent a confirmation link to your email address. Open it to activate your company.
+  confirm:
+    title: Confirm your email
+    message: Click the button below to activate your company and account.
+    submit: Confirm email
+    load_error: Could not load the confirmation page. Please try again.
+    session_expired:
+      message: Please reload the confirmation page from your email and try again.
+    error: Could not confirm your email. Please try again later.
+    invalid:
+      title: Invalid confirmation link
+      message: This confirmation link is invalid.
+    expired:
+      message: This confirmation link has expired.
+  confirmed:
+    heading: Email confirmed
+    message: Your company and account are now active.

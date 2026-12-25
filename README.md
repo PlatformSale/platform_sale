@@ -11,6 +11,7 @@ Open-source multi-tenant ERP
 - **Database access:** pgx/v5 + sqlc
 - **Migrations:** golang-migrate (SQL files embedded into the binary)
 - **Background jobs:** river (Postgres-backed job queue)
+- **i18n:** go-i18n with embedded YAML catalogs split by namespace in `internal/platform/i18n/locales` (`<namespace>.<lang>.yaml`, default language: `en`)
 
 ## Development
 

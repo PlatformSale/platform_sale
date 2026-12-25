@@ -19,6 +19,7 @@ import (
 
 	"github.com/PlatformSale/platform_sale/internal/platform/config"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
+	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
 	"github.com/PlatformSale/platform_sale/internal/platform/mail"
 	"github.com/PlatformSale/platform_sale/internal/platform/postgres"
 	"github.com/PlatformSale/platform_sale/internal/platform/securetoken"
@@ -94,7 +95,12 @@ func run() error {
 		return fmt.Errorf("create registration service: %w", err)
 	}
 
-	webHandler, err := web.New(registrations, csrfCodec, cfg.Server.CookieSecure)
+	translations, err := i18n.New()
+	if err != nil {
+		return fmt.Errorf("load translations: %w", err)
+	}
+
+	webHandler, err := web.New(registrations, csrfCodec, translations, cfg.Server.CookieSecure)
 	if err != nil {
 		return fmt.Errorf("create web handler: %w", err)
 	}
