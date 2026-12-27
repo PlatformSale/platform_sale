@@ -32,6 +32,7 @@ Root Makefile shortcuts:
 Run from the Dev Container:
 
 - Apply migrations: `go run ./cmd/migrate` (applies both application and River migrations)
+- Reset the development database: `make db-reset` (or `go run ./cmd/db-reset`). Requires `APP_ENV=development` and typing the exact database name to confirm. Stop the Go server and River worker first. Permanently deletes all objects and data in schema `public`, including River jobs and migration history, then reapplies application and River migrations. Other schemas are not reset. The schema reset is transactional, but migrations run after it commits; if migrations fail, fix the cause and run `go run ./cmd/migrate`.
 - Roll back the last migration: `go run ./cmd/rollback` (use `-steps N` to roll back more)
 - Start the HTTP server and River worker: `go run ./cmd/server`
 - Regenerate database code after changing SQL: `go tool sqlc generate`
@@ -49,6 +50,8 @@ Frontend (from `web/office`, Node.js 24):
 In development `PLATFORM_DOMAIN` is `localhost`, so tenant hosts look like `acme.localhost`. The office SPA is available at `/office/`, its login page at `/office/login`. The embedded production build is produced by running `npm run build` (or `npm --prefix web/office ci && npm --prefix web/office run build`) before `go build`; without it the server returns 503 for `/office/` while `/api` keeps working.
 
 Configuration is read from environment variables: `DB_HOST`, `DB_PORT` (default `5432`), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSLMODE` (default `disable`), `DB_LOG_QUERIES` (default `false`; set to `true` to log SQL queries with arguments, intended for local development). When stderr is a terminal, server logs are colorized and multiline values such as SQL are printed as indented blocks; set `NO_COLOR=1` to disable colors.
+
+`APP_ENV=development` enables the destructive `db-reset` command and is set by the Dev Container. Rebuild the container after changing its configuration to pick up this variable. The Makefile does not set it automatically; this guard and the confirmation do not replace checking that `DB_*` points to the intended development database.
 
 The HTTP server additionally reads:
 

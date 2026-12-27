@@ -3,7 +3,7 @@ SHELL := /bin/bash
 BIN_DIR := bin
 BIN := $(BIN_DIR)/platform-sale
 
-.PHONY: start start-backend start-frontend build migrate
+.PHONY: start start-backend start-frontend build migrate db-reset
 
 start: migrate
 	@$(MAKE) --no-print-directory -j2 start-backend start-frontend
@@ -16,6 +16,9 @@ start-frontend:
 
 migrate:
 	go run ./cmd/migrate
+
+db-reset:
+	go run ./cmd/db-reset
 
 build:
 	npm --prefix web/office run build
