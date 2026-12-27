@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
 	"github.com/PlatformSale/platform_sale/internal/session"
@@ -19,7 +20,7 @@ const (
 )
 
 type SessionAuthenticator interface {
-	Authenticate(ctx context.Context, token string) (*session.Session, error)
+	Authenticate(ctx context.Context, token string, companyID uuid.UUID) (*session.Session, error)
 }
 
 func sessionCookieName(secure bool) string {
@@ -94,13 +95,20 @@ func (m *SessionMiddleware) Require() gin.HandlerFunc {
 			return
 		}
 
+		tenant, ok := TenantFromContext(c)
+		if !ok {
+			slog.Error("authenticate session", "error", "tenant is missing from context")
+			abortJSON(c, http.StatusInternalServerError, "internal_error")
+			return
+		}
+
 		token, err := c.Cookie(sessionCookieName(m.cookieSecure))
 		if err != nil || token == "" {
 			abortJSON(c, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 
-		current, err := m.authenticator.Authenticate(c.Request.Context(), token)
+		current, err := m.authenticator.Authenticate(c.Request.Context(), token, tenant.ID)
 		if err != nil {
 			if errors.Is(err, session.ErrInvalidToken) {
 				clearSessionCookie(c.Writer, m.cookieSecure)

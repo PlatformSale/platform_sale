@@ -27,8 +27,8 @@ type UserRepository interface {
 
 type SessionService interface {
 	StartLogin(ctx context.Context, input session.StartLoginInput) (*session.StartLoginResult, error)
-	VerifyLogin(ctx context.Context, linkToken string) (*session.VerifyLoginResult, error)
-	Authenticate(ctx context.Context, token string) (*session.Session, error)
+	VerifyLogin(ctx context.Context, linkToken string, companyID uuid.UUID) (*session.VerifyLoginResult, error)
+	Authenticate(ctx context.Context, token string, companyID uuid.UUID) (*session.Session, error)
 	Revoke(ctx context.Context, sessionID uuid.UUID) error
 }
 
@@ -103,6 +103,7 @@ func (s *Service) RequestLink(ctx context.Context, input RequestLinkInput) error
 	}
 
 	started, err := s.sessions.StartLogin(ctx, session.StartLoginInput{
+		CompanyID: input.CompanyID,
 		UserID:    u.ID,
 		IP:        input.IP,
 		UserAgent: input.UserAgent,
@@ -124,10 +125,19 @@ type VerifyLinkResult struct {
 	User         *user.User
 }
 
-func (s *Service) VerifyLink(ctx context.Context, linkToken string) (*VerifyLinkResult, error) {
-	verified, err := s.sessions.VerifyLogin(ctx, linkToken)
+func (s *Service) VerifyLink(ctx context.Context, linkToken string, companyID uuid.UUID) (*VerifyLinkResult, error) {
+	if companyID == uuid.Nil {
+		return nil, session.ErrInvalidLink
+	}
+
+	verified, err := s.sessions.VerifyLogin(ctx, linkToken, companyID)
 	if err != nil {
 		return nil, err
+	}
+
+	if verified.Session.CompanyID != companyID {
+		s.revokeActivated(ctx, verified.Session.ID)
+		return nil, session.ErrInvalidLink
 	}
 
 	u, err := s.users.GetByID(ctx, verified.Session.UserID)
@@ -138,6 +148,10 @@ func (s *Service) VerifyLink(ctx context.Context, linkToken string) (*VerifyLink
 		}
 
 		return nil, err
+	}
+	if u.CompanyID != companyID {
+		s.revokeActivated(ctx, verified.Session.ID)
+		return nil, session.ErrInvalidLink
 	}
 	if u.State != user.StateActive {
 		s.revokeActivated(ctx, verified.Session.ID)
@@ -151,10 +165,18 @@ func (s *Service) VerifyLink(ctx context.Context, linkToken string) (*VerifyLink
 	}, nil
 }
 
-func (s *Service) Authenticate(ctx context.Context, token string) (*session.Session, error) {
-	current, err := s.sessions.Authenticate(ctx, token)
+func (s *Service) Authenticate(ctx context.Context, token string, companyID uuid.UUID) (*session.Session, error) {
+	if companyID == uuid.Nil {
+		return nil, session.ErrInvalidToken
+	}
+
+	current, err := s.sessions.Authenticate(ctx, token, companyID)
 	if err != nil {
 		return nil, err
+	}
+
+	if current.CompanyID != companyID {
+		return nil, session.ErrInvalidToken
 	}
 
 	u, err := s.users.GetByID(ctx, current.UserID)
@@ -165,6 +187,10 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*session.Sess
 		}
 
 		return nil, err
+	}
+	if u.CompanyID != companyID {
+		s.revokeActivated(ctx, current.ID)
+		return nil, session.ErrInvalidToken
 	}
 	if u.State != user.StateActive {
 		s.revokeActivated(ctx, current.ID)

@@ -27,6 +27,7 @@ func NewRepository(db DBTX) *Repository {
 func (r *Repository) CreatePending(ctx context.Context, s session.Session) (*session.Session, error) {
 	row, err := r.queries.CreateSession(ctx, CreateSessionParams{
 		UserID:     s.UserID,
+		CompanyID:  s.CompanyID,
 		TokenHash:  s.TokenHash,
 		CreatedAt:  s.CreatedAt,
 		LastSeenAt: s.LastSeenAt,
@@ -41,6 +42,7 @@ func (r *Repository) CreatePending(ctx context.Context, s session.Session) (*ses
 	created := toDomain(
 		row.ID,
 		row.UserID,
+		row.CompanyID,
 		row.TokenHash,
 		row.CreatedAt,
 		row.ActivatedAt,
@@ -53,8 +55,11 @@ func (r *Repository) CreatePending(ctx context.Context, s session.Session) (*ses
 	return &created, nil
 }
 
-func (r *Repository) GetByTokenHash(ctx context.Context, tokenHash []byte) (*session.Session, error) {
-	row, err := r.queries.GetSessionByTokenHash(ctx, tokenHash)
+func (r *Repository) GetByTokenHash(ctx context.Context, companyID uuid.UUID, tokenHash []byte) (*session.Session, error) {
+	row, err := r.queries.GetSessionByTokenHash(ctx, GetSessionByTokenHashParams{
+		TokenHash: tokenHash,
+		CompanyID: companyID,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, session.ErrNotFound
@@ -66,6 +71,7 @@ func (r *Repository) GetByTokenHash(ctx context.Context, tokenHash []byte) (*ses
 	result := toDomain(
 		row.ID,
 		row.UserID,
+		row.CompanyID,
 		row.TokenHash,
 		row.CreatedAt,
 		row.ActivatedAt,
@@ -78,13 +84,14 @@ func (r *Repository) GetByTokenHash(ctx context.Context, tokenHash []byte) (*ses
 	return &result, nil
 }
 
-func (r *Repository) Activate(ctx context.Context, linkTokenHash, newTokenHash []byte, now time.Time, expiresAt time.Time) (*session.Session, error) {
+func (r *Repository) Activate(ctx context.Context, companyID uuid.UUID, linkTokenHash, newTokenHash []byte, now time.Time, expiresAt time.Time) (*session.Session, error) {
 	row, err := r.queries.ActivateSession(ctx, ActivateSessionParams{
 		NewTokenHash:  newTokenHash,
 		ActivatedAt:   pgtype.Timestamptz{Time: now, Valid: true},
 		LastSeenAt:    now,
 		ExpiresAt:     expiresAt,
 		LinkTokenHash: linkTokenHash,
+		CompanyID:     companyID,
 		Now:           now,
 	})
 	if err != nil {
@@ -98,6 +105,7 @@ func (r *Repository) Activate(ctx context.Context, linkTokenHash, newTokenHash [
 	activated := toDomain(
 		row.ID,
 		row.UserID,
+		row.CompanyID,
 		row.TokenHash,
 		row.CreatedAt,
 		row.ActivatedAt,
@@ -137,6 +145,7 @@ func (r *Repository) Revoke(ctx context.Context, id uuid.UUID, now time.Time) (*
 	revoked := toDomain(
 		row.ID,
 		row.UserID,
+		row.CompanyID,
 		row.TokenHash,
 		row.CreatedAt,
 		row.ActivatedAt,
@@ -152,6 +161,7 @@ func (r *Repository) Revoke(ctx context.Context, id uuid.UUID, now time.Time) (*
 func toDomain(
 	id uuid.UUID,
 	userID uuid.UUID,
+	companyID uuid.UUID,
 	tokenHash []byte,
 	createdAt time.Time,
 	activatedAt pgtype.Timestamptz,
@@ -164,6 +174,7 @@ func toDomain(
 	s := session.Session{
 		ID:         id,
 		UserID:     userID,
+		CompanyID:  companyID,
 		TokenHash:  tokenHash,
 		CreatedAt:  createdAt,
 		LastSeenAt: lastSeenAt,

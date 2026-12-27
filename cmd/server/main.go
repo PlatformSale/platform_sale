@@ -151,7 +151,18 @@ func run() error {
 	tenantEngine := gin.New()
 	tenantEngine.Use(gin.Recovery())
 	tenantEngine.Use(web.TenantMiddleware(companies))
-	if err := authHandler.RegisterRoutes(tenantEngine, sessionMiddleware); err != nil {
+
+	officeSPA, err := web.NewSPAHandler(web.OfficeAssets(), "/office")
+	if err != nil {
+		return fmt.Errorf("create office spa handler: %w", err)
+	}
+	if err := officeSPA.RegisterRoutes(tenantEngine); err != nil {
+		return err
+	}
+	web.RegisterAPINotFound(tenantEngine)
+
+	api := tenantEngine.Group("/api")
+	if err := authHandler.RegisterRoutes(api, sessionMiddleware); err != nil {
 		return err
 	}
 

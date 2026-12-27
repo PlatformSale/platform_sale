@@ -13,21 +13,27 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
 	"github.com/PlatformSale/platform_sale/internal/session"
 	"github.com/PlatformSale/platform_sale/internal/web"
 )
 
 type fakeAuthenticator struct {
-	current *session.Session
-	err     error
-	token   string
+	current   *session.Session
+	err       error
+	token     string
+	companyID uuid.UUID
 }
 
-func (a *fakeAuthenticator) Authenticate(_ context.Context, token string) (*session.Session, error) {
+func (a *fakeAuthenticator) Authenticate(_ context.Context, token string, companyID uuid.UUID) (*session.Session, error) {
 	a.token = token
+	a.companyID = companyID
 	if a.err != nil {
 		return nil, a.err
+	}
+	if a.current != nil && a.current.CompanyID != uuid.Nil && a.current.CompanyID != companyID {
+		return nil, session.ErrInvalidToken
 	}
 
 	return a.current, nil
@@ -38,20 +44,24 @@ func TestSessionMiddleware(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 
-	activeSession := &session.Session{ID: uuid.New(), UserID: uuid.New()}
+	tenant := &company.Company{ID: uuid.New(), Domain: "acme.main-domain.com", State: company.StateActive}
+	resolver := &fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}
+	activeSession := &session.Session{ID: uuid.New(), UserID: uuid.New(), CompanyID: tenant.ID}
 
 	run := func(t *testing.T, authenticator web.SessionAuthenticator, secure bool, cookie *http.Cookie) (*httptest.ResponseRecorder, *session.Session) {
 		t.Helper()
 
 		var got *session.Session
 		engine := gin.New()
+		engine.Use(web.TenantMiddleware(resolver))
 		engine.Use(web.NewSessionMiddleware(authenticator, secure).Require())
 		engine.GET("/protected", func(c *gin.Context) {
 			got, _ = web.SessionFromContext(c)
 			c.Status(http.StatusOK)
 		})
 
-		req := httptest.NewRequest(http.MethodGet, "http://example.com/protected", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://"+tenant.Domain+"/protected", nil)
+		req.Host = tenant.Domain
 		if cookie != nil {
 			req.AddCookie(cookie)
 		}
@@ -69,8 +79,24 @@ func TestSessionMiddleware(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, "token", auth.token)
+		assert.Equal(t, tenant.ID, auth.companyID)
 		require.NotNil(t, got)
 		assert.Equal(t, activeSession.ID, got.ID)
+	})
+
+	t.Run("session from another company clears cookie", func(t *testing.T) {
+		t.Parallel()
+
+		otherSession := &session.Session{ID: uuid.New(), UserID: uuid.New(), CompanyID: uuid.New()}
+		rec, got := run(t, &fakeAuthenticator{current: otherSession}, true, &http.Cookie{Name: "__Host-session", Value: "token"})
+
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Nil(t, got)
+
+		cookies := rec.Result().Cookies()
+		require.Len(t, cookies, 1)
+		assert.Equal(t, "__Host-session", cookies[0].Name)
+		assert.Equal(t, -1, cookies[0].MaxAge)
 	})
 
 	t.Run("valid insecure cookie", func(t *testing.T) {
@@ -121,6 +147,21 @@ func TestSessionMiddleware(t *testing.T) {
 		t.Parallel()
 
 		rec, _ := run(t, nil, true, &http.Cookie{Name: "__Host-session", Value: "token"})
+
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	})
+
+	t.Run("missing tenant", func(t *testing.T) {
+		t.Parallel()
+
+		engine := gin.New()
+		engine.Use(web.NewSessionMiddleware(&fakeAuthenticator{current: activeSession}, true).Require())
+		engine.GET("/protected", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/protected", nil)
+		req.AddCookie(&http.Cookie{Name: "__Host-session", Value: "token"})
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
 
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	})

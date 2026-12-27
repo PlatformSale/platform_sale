@@ -5,7 +5,8 @@ CREATE TABLE users (
     state varchar(20) NOT NULL,
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL,
-    CONSTRAINT users_company_id_fkey FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE
+    CONSTRAINT users_company_id_fkey FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE,
+    CONSTRAINT users_id_company_id_key UNIQUE (id, company_id)
 );
 
 CREATE INDEX users_company_id_idx ON users (company_id);

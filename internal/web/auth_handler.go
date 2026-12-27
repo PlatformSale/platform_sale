@@ -18,7 +18,7 @@ import (
 
 type AuthService interface {
 	RequestLink(ctx context.Context, input auth.RequestLinkInput) error
-	VerifyLink(ctx context.Context, linkToken string) (*auth.VerifyLinkResult, error)
+	VerifyLink(ctx context.Context, linkToken string, companyID uuid.UUID) (*auth.VerifyLinkResult, error)
 }
 
 type SessionLogout interface {
@@ -66,15 +66,15 @@ func NewAuthHandler(
 	}, nil
 }
 
-func (h *AuthHandler) RegisterRoutes(engine *gin.Engine, sessionMiddleware *SessionMiddleware) error {
-	if engine == nil {
-		return errors.New("engine is required")
+func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup, sessionMiddleware *SessionMiddleware) error {
+	if api == nil {
+		return errors.New("api router group is required")
 	}
 	if sessionMiddleware == nil {
 		return errors.New("session middleware is required")
 	}
 
-	group := engine.Group("/api/auth")
+	group := api.Group("/auth")
 	group.POST("/request-link", h.requestLink)
 	group.POST("/verify-link", h.verifyLink)
 	group.POST("/logout", sessionMiddleware.Require(), h.csrf.Require(), h.logout)
@@ -131,6 +131,13 @@ func (h *AuthHandler) requestLink(c *gin.Context) {
 }
 
 func (h *AuthHandler) verifyLink(c *gin.Context) {
+	tenant, ok := TenantFromContext(c)
+	if !ok {
+		slog.Error("verify login link", "error", "tenant is missing from context")
+		abortJSON(c, http.StatusInternalServerError, "internal_error")
+		return
+	}
+
 	var req verifyLinkRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		abortJSON(c, http.StatusBadRequest, "invalid_request")
@@ -143,7 +150,7 @@ func (h *AuthHandler) verifyLink(c *gin.Context) {
 		return
 	}
 
-	result, err := h.auth.VerifyLink(c.Request.Context(), token)
+	result, err := h.auth.VerifyLink(c.Request.Context(), token, tenant.ID)
 	if err != nil {
 		if errors.Is(err, session.ErrInvalidLink) {
 			abortJSON(c, http.StatusBadRequest, "invalid_link")

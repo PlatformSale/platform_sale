@@ -20,15 +20,17 @@ var (
 func TestNewPending(t *testing.T) {
 	t.Parallel()
 
+	companyID := uuid.New()
 	userID := uuid.New()
 	hash := session.HashToken("link-token")
 	localNow := testNow.In(time.FixedZone("UTC+3", 3*60*60))
 
-	s, err := session.NewPending(userID, hash, localNow, 15*time.Minute, testIP, "test-agent")
+	s, err := session.NewPending(companyID, userID, hash, localNow, 15*time.Minute, testIP, "test-agent")
 	require.NoError(t, err)
 
 	assert.Equal(t, uuid.Nil, s.ID)
 	assert.Equal(t, userID, s.UserID)
+	assert.Equal(t, companyID, s.CompanyID)
 	assert.Equal(t, hash, s.TokenHash)
 	assert.True(t, s.CreatedAt.Equal(testNow))
 	assert.Nil(t, s.ActivatedAt)
@@ -47,23 +49,25 @@ func TestNewPendingRejectsInvalidInput(t *testing.T) {
 	hash := session.HashToken("link-token")
 
 	cases := []struct {
-		name    string
-		userID  uuid.UUID
-		hash    []byte
-		ttl     time.Duration
-		wantErr error
+		name      string
+		companyID uuid.UUID
+		userID    uuid.UUID
+		hash      []byte
+		ttl       time.Duration
+		wantErr   error
 	}{
-		{name: "empty user id", userID: uuid.Nil, hash: hash, ttl: time.Minute, wantErr: session.ErrInvalidUserID},
-		{name: "short hash", userID: uuid.New(), hash: []byte("short"), ttl: time.Minute, wantErr: session.ErrInvalidTokenHash},
-		{name: "zero ttl", userID: uuid.New(), hash: hash, ttl: 0, wantErr: session.ErrInvalidTTL},
-		{name: "negative ttl", userID: uuid.New(), hash: hash, ttl: -time.Second, wantErr: session.ErrInvalidTTL},
+		{name: "empty company id", companyID: uuid.Nil, userID: uuid.New(), hash: hash, ttl: time.Minute, wantErr: session.ErrInvalidCompanyID},
+		{name: "empty user id", companyID: uuid.New(), userID: uuid.Nil, hash: hash, ttl: time.Minute, wantErr: session.ErrInvalidUserID},
+		{name: "short hash", companyID: uuid.New(), userID: uuid.New(), hash: []byte("short"), ttl: time.Minute, wantErr: session.ErrInvalidTokenHash},
+		{name: "zero ttl", companyID: uuid.New(), userID: uuid.New(), hash: hash, ttl: 0, wantErr: session.ErrInvalidTTL},
+		{name: "negative ttl", companyID: uuid.New(), userID: uuid.New(), hash: hash, ttl: -time.Second, wantErr: session.ErrInvalidTTL},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := session.NewPending(tc.userID, tc.hash, testNow, tc.ttl, netip.Addr{}, "")
+			_, err := session.NewPending(tc.companyID, tc.userID, tc.hash, testNow, tc.ttl, netip.Addr{}, "")
 			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
@@ -72,7 +76,7 @@ func TestNewPendingRejectsInvalidInput(t *testing.T) {
 func TestActivate(t *testing.T) {
 	t.Parallel()
 
-	s, err := session.NewPending(uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, testIP, "agent")
+	s, err := session.NewPending(uuid.New(), uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, testIP, "agent")
 	require.NoError(t, err)
 
 	newHash := session.HashToken("session-token")
@@ -95,7 +99,7 @@ func TestActivateRejectsInvalidState(t *testing.T) {
 	t.Run("link expired", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := session.NewPending(uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
+		s, err := session.NewPending(uuid.New(), uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
 		require.NoError(t, err)
 
 		err = s.Activate(session.HashToken("session-token"), testNow.Add(15*time.Minute), time.Hour)
@@ -105,7 +109,7 @@ func TestActivateRejectsInvalidState(t *testing.T) {
 	t.Run("already activated", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := session.NewPending(uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
+		s, err := session.NewPending(uuid.New(), uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
 		require.NoError(t, err)
 		require.NoError(t, s.Activate(session.HashToken("session-token"), testNow, time.Hour))
 
@@ -116,7 +120,7 @@ func TestActivateRejectsInvalidState(t *testing.T) {
 	t.Run("revoked", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := session.NewPending(uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
+		s, err := session.NewPending(uuid.New(), uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
 		require.NoError(t, err)
 		s.Revoke(testNow)
 
@@ -127,7 +131,7 @@ func TestActivateRejectsInvalidState(t *testing.T) {
 	t.Run("invalid hash and ttl", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := session.NewPending(uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
+		s, err := session.NewPending(uuid.New(), uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
 		require.NoError(t, err)
 
 		require.ErrorIs(t, s.Activate([]byte("short"), testNow, time.Hour), session.ErrInvalidTokenHash)
@@ -138,7 +142,7 @@ func TestActivateRejectsInvalidState(t *testing.T) {
 func TestRevokeAndTouch(t *testing.T) {
 	t.Parallel()
 
-	s, err := session.NewPending(uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
+	s, err := session.NewPending(uuid.New(), uuid.New(), session.HashToken("link-token"), testNow, 15*time.Minute, netip.Addr{}, "")
 	require.NoError(t, err)
 	require.NoError(t, s.Activate(session.HashToken("session-token"), testNow, time.Hour))
 

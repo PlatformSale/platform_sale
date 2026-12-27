@@ -13,6 +13,7 @@ const tokenHashLen = 32
 type Session struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
+	CompanyID   uuid.UUID
 	TokenHash   []byte
 	CreatedAt   time.Time
 	ActivatedAt *time.Time
@@ -24,6 +25,7 @@ type Session struct {
 }
 
 func NewPending(
+	companyID uuid.UUID,
 	userID uuid.UUID,
 	tokenHash []byte,
 	now time.Time,
@@ -31,6 +33,9 @@ func NewPending(
 	ip netip.Addr,
 	userAgent string,
 ) (*Session, error) {
+	if companyID == uuid.Nil {
+		return nil, fmt.Errorf("%w: must not be empty", ErrInvalidCompanyID)
+	}
 	if userID == uuid.Nil {
 		return nil, fmt.Errorf("%w: must not be empty", ErrInvalidUserID)
 	}
@@ -44,6 +49,7 @@ func NewPending(
 	now = now.UTC()
 	s := &Session{
 		UserID:     userID,
+		CompanyID:  companyID,
 		TokenHash:  append([]byte(nil), tokenHash...),
 		CreatedAt:  now,
 		LastSeenAt: now,
