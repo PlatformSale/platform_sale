@@ -19,6 +19,7 @@
     "DB_USER": "postgres",
     "DB_PASSWORD": "postgres",
     "DB_NAME": "platform_sale_development",
+    "DB_LOG_QUERIES": "true",
     "PLATFORM_DOMAIN": "main-domain.com",
     "BASE_URL": "http://main-domain.com:8080",
     "TOKEN_SECRET": "dev-only-secret-change-me-32-bytes-minimum",

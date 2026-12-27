@@ -32,7 +32,7 @@ Run from the Dev Container:
 - Run tests: `go test ./...` (PostgreSQL integration tests use `DB_*` and are skipped when `DB_HOST` is unset)
 - Run linter: `golangci-lint run ./...`
 
-Configuration is read from environment variables: `DB_HOST`, `DB_PORT` (default `5432`), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSLMODE` (default `disable`).
+Configuration is read from environment variables: `DB_HOST`, `DB_PORT` (default `5432`), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSLMODE` (default `disable`), `DB_LOG_QUERIES` (default `false`; set to `true` to log SQL queries with arguments, intended for local development). When stderr is a terminal, server logs are colorized and multiline values such as SQL are printed as indented blocks; set `NO_COLOR=1` to disable colors.
 
 The HTTP server additionally reads:
 

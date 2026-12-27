@@ -20,6 +20,7 @@ import (
 	"github.com/PlatformSale/platform_sale/internal/platform/config"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
 	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
+	"github.com/PlatformSale/platform_sale/internal/platform/logging"
 	"github.com/PlatformSale/platform_sale/internal/platform/mail"
 	"github.com/PlatformSale/platform_sale/internal/platform/postgres"
 	"github.com/PlatformSale/platform_sale/internal/platform/securetoken"
@@ -37,6 +38,8 @@ const (
 )
 
 func main() {
+	logging.Setup()
+
 	if err := run(); err != nil {
 		slog.Error("server failed", "error", err)
 		os.Exit(1)
@@ -55,7 +58,12 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := postgres.NewPool(ctx, cfg.Database.DSN())
+	var poolOpts []postgres.Option
+	if cfg.Database.LogQueries {
+		poolOpts = append(poolOpts, postgres.WithQueryLogging(slog.Default()))
+	}
+
+	pool, err := postgres.NewPool(ctx, cfg.Database.DSN(), poolOpts...)
 	if err != nil {
 		return err
 	}

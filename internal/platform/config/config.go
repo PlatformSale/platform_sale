@@ -28,12 +28,13 @@ type Config struct {
 }
 
 type Database struct {
-	Host     string
-	Port     string
-	User     string
-	Password string
-	Name     string
-	SSLMode  string
+	Host       string
+	Port       string
+	User       string
+	Password   string
+	Name       string
+	SSLMode    string
+	LogQueries bool
 }
 
 type Server struct {
@@ -55,14 +56,20 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	logQueries, err := boolEnv("DB_LOG_QUERIES", false)
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		Database: Database{
-			Host:     os.Getenv("DB_HOST"),
-			Port:     envOrDefault("DB_PORT", "5432"),
-			User:     os.Getenv("DB_USER"),
-			Password: os.Getenv("DB_PASSWORD"),
-			Name:     os.Getenv("DB_NAME"),
-			SSLMode:  envOrDefault("DB_SSLMODE", "disable"),
+			Host:       os.Getenv("DB_HOST"),
+			Port:       envOrDefault("DB_PORT", "5432"),
+			User:       os.Getenv("DB_USER"),
+			Password:   os.Getenv("DB_PASSWORD"),
+			Name:       os.Getenv("DB_NAME"),
+			SSLMode:    envOrDefault("DB_SSLMODE", "disable"),
+			LogQueries: logQueries,
 		},
 		Server: server,
 	}
@@ -90,13 +97,9 @@ func loadServer() (Server, error) {
 		platformDomain = normalized
 	}
 
-	cookieSecure := true
-	if raw := strings.TrimSpace(os.Getenv("COOKIE_SECURE")); raw != "" {
-		parsed, err := strconv.ParseBool(raw)
-		if err != nil {
-			return Server{}, fmt.Errorf("COOKIE_SECURE: %w", err)
-		}
-		cookieSecure = parsed
+	cookieSecure, err := boolEnv("COOKIE_SECURE", true)
+	if err != nil {
+		return Server{}, err
 	}
 
 	readHeaderTimeout, err := durationEnv("HTTP_READ_HEADER_TIMEOUT", defaultReadHeaderTimeout)
@@ -187,6 +190,20 @@ func (d Database) DSN() string {
 	u.RawQuery = query.Encode()
 
 	return u.String()
+}
+
+func boolEnv(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", name, err)
+	}
+
+	return parsed, nil
 }
 
 func envOrDefault(key, fallback string) string {
