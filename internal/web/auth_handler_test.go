@@ -118,8 +118,9 @@ func newAuthTestEnv(t *testing.T) *authTestEnv {
 	require.NoError(t, err)
 
 	engine := gin.New()
-	engine.Use(web.TenantMiddleware(&fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}))
-	require.NoError(t, handler.RegisterRoutes(engine, web.NewSessionMiddleware(env.authenticator, true)))
+	api := engine.Group("/api")
+	api.Use(web.TenantMiddleware(&fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}))
+	require.NoError(t, handler.RegisterRoutes(api, web.NewSessionMiddleware(env.authenticator, true)))
 	env.engine = engine
 
 	return env
@@ -202,7 +203,7 @@ func TestAuthHandlerRequestLink(t *testing.T) {
 		engine := gin.New()
 		handler, err := web.NewAuthHandler(env.authService, env.logout, env.users, web.NewCSRFMiddleware(env.codec, true), true)
 		require.NoError(t, err)
-		require.NoError(t, handler.RegisterRoutes(engine, web.NewSessionMiddleware(env.authenticator, true)))
+		require.NoError(t, handler.RegisterRoutes(engine.Group("/api"), web.NewSessionMiddleware(env.authenticator, true)))
 
 		req := httptest.NewRequest(http.MethodPost, "http://acme.main-domain.com/api/auth/request-link", strings.NewReader(`{"email":"user@example.com"}`))
 		req.Header.Set("Content-Type", "application/json")

@@ -12,6 +12,7 @@ Open-source multi-tenant ERP
 - **Migrations:** golang-migrate (SQL files embedded into the binary)
 - **Background jobs:** river (Postgres-backed job queue)
 - **i18n:** go-i18n with embedded YAML catalogs split by namespace in `internal/platform/i18n/locales` (`<namespace>.<lang>.yaml`, default language: `en`)
+- **Frontend:** React 19 + TypeScript, Vite, Ant Design, Vitest (SPA under `web/office`, served at `/office/`)
 
 ## Development
 
@@ -23,6 +24,11 @@ The project is developed inside a Dev Container that bundles Go, PostgreSQL and 
 
 ### Commands
 
+Root Makefile shortcuts:
+
+- Start the development environment: `make start` (applies migrations and runs the Go server and Vite dev server; Ctrl-C stops both)
+- Build production assets and the server binary: `make build` (builds `web/office` and `bin/platform-sale` with embedded assets)
+
 Run from the Dev Container:
 
 - Apply migrations: `go run ./cmd/migrate` (applies both application and River migrations)
@@ -31,6 +37,16 @@ Run from the Dev Container:
 - Regenerate database code after changing SQL: `go tool sqlc generate`
 - Run tests: `go test ./...` (PostgreSQL integration tests use `DB_*` and are skipped when `DB_HOST` is unset)
 - Run linter: `golangci-lint run ./...`
+
+Frontend (from `web/office`, Node.js 24):
+
+- Install dependencies: `npm ci`
+- Start the Vite dev server: `npm run dev` (listens on `http://acme.localhost:80`; proxies `/api` to `http://localhost:8080`)
+- Run frontend tests: `npm test`
+- Typecheck: `npm run typecheck`
+- Build assets into `internal/web/dist/office` for embedding into the Go binary: `npm run build`
+
+In development `PLATFORM_DOMAIN` is `localhost`, so tenant hosts look like `acme.localhost`. The office SPA is available at `/office/`, its login page at `/office/login`. The embedded production build is produced by running `npm run build` (or `npm --prefix web/office ci && npm --prefix web/office run build`) before `go build`; without it the server returns 503 for `/office/` while `/api` keeps working.
 
 Configuration is read from environment variables: `DB_HOST`, `DB_PORT` (default `5432`), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSLMODE` (default `disable`), `DB_LOG_QUERIES` (default `false`; set to `true` to log SQL queries with arguments, intended for local development). When stderr is a terminal, server logs are colorized and multiline values such as SQL are printed as indented blocks; set `NO_COLOR=1` to disable colors.
 
@@ -48,6 +64,8 @@ The HTTP server additionally reads:
 - `COOKIE_SECURE` (default `true`) — set to `false` for local plain-HTTP development
 
 The company registration flow lives under `/join` on the platform domain (`/join/welcome`, `/join/confirm`). Confirmation emails are queued in River and sent by the worker started in `cmd/server`; the email sender currently writes them to the application log.
+
+Tenant hosts serve the office SPA at `/office/` and the auth API under `/api/auth/*` (`request-link`, `verify-link`, `me`, `logout`). Login links point to `/office/login#token=...`; the page submits the token explicitly after the user clicks the confirmation button. API requests use `credentials: "same-origin"` and send the CSRF token from the `__Host-csrf` cookie (or `csrf` when `COOKIE_SECURE=false`) in `X-CSRF-Token`.
 
 ## License
 

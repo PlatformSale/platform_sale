@@ -10,6 +10,9 @@
   "features": {
     "ghcr.io/devcontainers/features/go:1": {
       "version": "1.27"
+    },
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "24"
     }
   },
 
@@ -20,14 +23,14 @@
     "DB_PASSWORD": "postgres",
     "DB_NAME": "platform_sale_development",
     "DB_LOG_QUERIES": "true",
-    "PLATFORM_DOMAIN": "main-domain.com",
-    "BASE_URL": "http://main-domain.com:8080",
+    "PLATFORM_DOMAIN": "localhost",
+    "BASE_URL": "http://localhost:8080",
     "TOKEN_SECRET": "dev-only-secret-change-me-32-bytes-minimum",
     "COOKIE_SECURE": "false"
   },
 
   // Use 'forwardPorts' to make a list of ports inside the container available locally.
-  "forwardPorts": [8080],
+  "forwardPorts": [8080, 80],
 
   // Configure tool-specific properties.
   "customizations": {
@@ -42,5 +45,5 @@
   // "remoteUser": "root",
 
   // Use 'postCreateCommand' to run commands after the container is created.
-  "postCreateCommand": "go mod tidy"
+  "postCreateCommand": "go mod tidy && npm --prefix web/office ci"
 }

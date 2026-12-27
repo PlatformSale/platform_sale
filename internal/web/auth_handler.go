@@ -66,15 +66,15 @@ func NewAuthHandler(
 	}, nil
 }
 
-func (h *AuthHandler) RegisterRoutes(engine *gin.Engine, sessionMiddleware *SessionMiddleware) error {
-	if engine == nil {
-		return errors.New("engine is required")
+func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup, sessionMiddleware *SessionMiddleware) error {
+	if api == nil {
+		return errors.New("api router group is required")
 	}
 	if sessionMiddleware == nil {
 		return errors.New("session middleware is required")
 	}
 
-	group := engine.Group("/api/auth")
+	group := api.Group("/auth")
 	group.POST("/request-link", h.requestLink)
 	group.POST("/verify-link", h.verifyLink)
 	group.POST("/logout", sessionMiddleware.Require(), h.csrf.Require(), h.logout)
