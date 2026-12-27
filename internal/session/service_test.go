@@ -43,23 +43,31 @@ func (r *fakeRepository) CreatePending(_ context.Context, s session.Session) (*s
 	return &result, nil
 }
 
-func (r *fakeRepository) GetByTokenHash(_ context.Context, tokenHash []byte) (*session.Session, error) {
+func (r *fakeRepository) GetByTokenHash(_ context.Context, companyID uuid.UUID, tokenHash []byte) (*session.Session, error) {
 	id, ok := r.byTokenHash[string(tokenHash)]
 	if !ok {
 		return nil, session.ErrNotFound
 	}
 
-	result := cloneSession(*r.sessions[id])
+	s := r.sessions[id]
+	if s.CompanyID != companyID {
+		return nil, session.ErrNotFound
+	}
+
+	result := cloneSession(*s)
 	return &result, nil
 }
 
-func (r *fakeRepository) Activate(_ context.Context, linkTokenHash, newTokenHash []byte, now time.Time, expiresAt time.Time) (*session.Session, error) {
+func (r *fakeRepository) Activate(_ context.Context, companyID uuid.UUID, linkTokenHash, newTokenHash []byte, now time.Time, expiresAt time.Time) (*session.Session, error) {
 	id, ok := r.byTokenHash[string(linkTokenHash)]
 	if !ok {
 		return nil, session.ErrNotFound
 	}
 
 	s := r.sessions[id]
+	if s.CompanyID != companyID {
+		return nil, session.ErrNotFound
+	}
 	if s.ActivatedAt != nil || s.RevokedAt != nil || !now.Before(s.ExpiresAt) {
 		return nil, session.ErrNotFound
 	}
@@ -154,9 +162,11 @@ func TestStartLogin(t *testing.T) {
 
 	repo := newFakeRepository()
 	svc := newTestService(t, repo, serviceNow)
+	companyID := uuid.New()
 	userID := uuid.New()
 
 	result, err := svc.StartLogin(context.Background(), session.StartLoginInput{
+		CompanyID: companyID,
 		UserID:    userID,
 		IP:        netip.MustParseAddr("203.0.113.10"),
 		UserAgent: "agent",
@@ -164,6 +174,7 @@ func TestStartLogin(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.NotEmpty(t, result.LinkToken)
+	assert.Equal(t, companyID, result.Session.CompanyID)
 	assert.Equal(t, userID, result.Session.UserID)
 	assert.Equal(t, session.HashToken(result.LinkToken), result.Session.TokenHash)
 	assert.Nil(t, result.Session.ActivatedAt)
@@ -178,8 +189,11 @@ func TestStartLoginRejectsInvalidUser(t *testing.T) {
 
 	svc := newTestService(t, newFakeRepository(), serviceNow)
 
-	_, err := svc.StartLogin(context.Background(), session.StartLoginInput{})
+	_, err := svc.StartLogin(context.Background(), session.StartLoginInput{CompanyID: uuid.New()})
 	require.ErrorIs(t, err, session.ErrInvalidUserID)
+
+	_, err = svc.StartLogin(context.Background(), session.StartLoginInput{UserID: uuid.New()})
+	require.ErrorIs(t, err, session.ErrInvalidCompanyID)
 }
 
 func TestVerifyLogin(t *testing.T) {
@@ -188,19 +202,21 @@ func TestVerifyLogin(t *testing.T) {
 	now := serviceNow
 	repo := newFakeRepository()
 	svc := newTestService(t, repo, now)
+	companyID := uuid.New()
 	userID := uuid.New()
 
-	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{UserID: userID})
+	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{CompanyID: companyID, UserID: userID})
 	require.NoError(t, err)
 
 	activatedAt := now.Add(5 * time.Minute)
 	svc = newTestService(t, repo, activatedAt)
 
-	result, err := svc.VerifyLogin(context.Background(), started.LinkToken)
+	result, err := svc.VerifyLogin(context.Background(), started.LinkToken, companyID)
 	require.NoError(t, err)
 
 	assert.NotEmpty(t, result.SessionToken)
 	assert.NotEqual(t, started.LinkToken, result.SessionToken)
+	assert.Equal(t, companyID, result.Session.CompanyID)
 	assert.Equal(t, userID, result.Session.UserID)
 	assert.Equal(t, session.HashToken(result.SessionToken), result.Session.TokenHash)
 	assert.Equal(t, started.Session.ID, result.Session.ID)
@@ -211,21 +227,21 @@ func TestVerifyLogin(t *testing.T) {
 	t.Run("link token is single use", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := svc.VerifyLogin(context.Background(), started.LinkToken)
+		_, err := svc.VerifyLogin(context.Background(), started.LinkToken, companyID)
 		require.ErrorIs(t, err, session.ErrInvalidLink)
 	})
 
 	t.Run("session token no longer works after activation", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := svc.Authenticate(context.Background(), started.LinkToken)
+		_, err := svc.Authenticate(context.Background(), started.LinkToken, companyID)
 		require.ErrorIs(t, err, session.ErrInvalidToken)
 	})
 
 	t.Run("session token is active", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := svc.Authenticate(context.Background(), result.SessionToken)
+		got, err := svc.Authenticate(context.Background(), result.SessionToken, companyID)
 		require.NoError(t, err)
 		assert.Equal(t, result.Session.ID, got.ID)
 	})
@@ -237,11 +253,37 @@ func TestVerifyLoginRejectsInvalidLink(t *testing.T) {
 	repo := newFakeRepository()
 	svc := newTestService(t, repo, serviceNow)
 
-	_, err := svc.VerifyLogin(context.Background(), "")
+	companyID := uuid.New()
+
+	_, err := svc.VerifyLogin(context.Background(), "", companyID)
 	require.ErrorIs(t, err, session.ErrInvalidLink)
 
-	_, err = svc.VerifyLogin(context.Background(), "unknown")
+	_, err = svc.VerifyLogin(context.Background(), "unknown", companyID)
 	require.ErrorIs(t, err, session.ErrInvalidLink)
+
+	_, err = svc.VerifyLogin(context.Background(), "unknown", uuid.Nil)
+	require.ErrorIs(t, err, session.ErrInvalidLink)
+}
+
+func TestVerifyLoginRejectsCrossTenantLink(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakeRepository()
+	svc := newTestService(t, repo, serviceNow)
+	companyID := uuid.New()
+	otherCompanyID := uuid.New()
+	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{CompanyID: companyID, UserID: uuid.New()})
+	require.NoError(t, err)
+
+	_, err = svc.VerifyLogin(context.Background(), started.LinkToken, otherCompanyID)
+	require.ErrorIs(t, err, session.ErrInvalidLink)
+
+	verified, err := svc.VerifyLogin(context.Background(), started.LinkToken, companyID)
+	require.NoError(t, err)
+	assert.Equal(t, companyID, verified.Session.CompanyID)
+
+	_, err = svc.Authenticate(context.Background(), verified.SessionToken, otherCompanyID)
+	require.ErrorIs(t, err, session.ErrInvalidToken)
 }
 
 func TestVerifyLoginRejectsExpiredLink(t *testing.T) {
@@ -249,11 +291,12 @@ func TestVerifyLoginRejectsExpiredLink(t *testing.T) {
 
 	repo := newFakeRepository()
 	svc := newTestService(t, repo, serviceNow)
-	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{UserID: uuid.New()})
+	companyID := uuid.New()
+	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{CompanyID: companyID, UserID: uuid.New()})
 	require.NoError(t, err)
 
 	svc = newTestService(t, repo, serviceNow.Add(session.DefaultLinkTTL))
-	_, err = svc.VerifyLogin(context.Background(), started.LinkToken)
+	_, err = svc.VerifyLogin(context.Background(), started.LinkToken, companyID)
 	require.ErrorIs(t, err, session.ErrInvalidLink)
 }
 
@@ -262,24 +305,32 @@ func TestAuthenticate(t *testing.T) {
 
 	repo := newFakeRepository()
 	svc := newTestService(t, repo, serviceNow)
-	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{UserID: uuid.New()})
+	companyID := uuid.New()
+	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{CompanyID: companyID, UserID: uuid.New()})
 	require.NoError(t, err)
-	verified, err := svc.VerifyLogin(context.Background(), started.LinkToken)
+	verified, err := svc.VerifyLogin(context.Background(), started.LinkToken, companyID)
 	require.NoError(t, err)
 
 	t.Run("unknown token", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := svc.Authenticate(context.Background(), "unknown")
+		_, err := svc.Authenticate(context.Background(), "unknown", companyID)
 		require.ErrorIs(t, err, session.ErrInvalidToken)
-		_, err = svc.Authenticate(context.Background(), "")
+		_, err = svc.Authenticate(context.Background(), "", companyID)
 		require.ErrorIs(t, err, session.ErrInvalidToken)
 	})
 
 	t.Run("pending session token", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := svc.Authenticate(context.Background(), started.LinkToken)
+		_, err := svc.Authenticate(context.Background(), started.LinkToken, companyID)
+		require.ErrorIs(t, err, session.ErrInvalidToken)
+	})
+
+	t.Run("session bound to another company", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := svc.Authenticate(context.Background(), verified.SessionToken, uuid.New())
 		require.ErrorIs(t, err, session.ErrInvalidToken)
 	})
 
@@ -288,13 +339,13 @@ func TestAuthenticate(t *testing.T) {
 
 		repo := newFakeRepository()
 		svc := newTestService(t, repo, serviceNow)
-		started, err := svc.StartLogin(context.Background(), session.StartLoginInput{UserID: uuid.New()})
+		started, err := svc.StartLogin(context.Background(), session.StartLoginInput{CompanyID: companyID, UserID: uuid.New()})
 		require.NoError(t, err)
-		verified, err := svc.VerifyLogin(context.Background(), started.LinkToken)
+		verified, err := svc.VerifyLogin(context.Background(), started.LinkToken, companyID)
 		require.NoError(t, err)
 		require.NoError(t, svc.Logout(context.Background(), verified.Session.ID))
 
-		_, err = svc.Authenticate(context.Background(), verified.SessionToken)
+		_, err = svc.Authenticate(context.Background(), verified.SessionToken, companyID)
 		require.ErrorIs(t, err, session.ErrInvalidToken)
 	})
 
@@ -302,7 +353,7 @@ func TestAuthenticate(t *testing.T) {
 		t.Parallel()
 
 		expired := newTestService(t, repo, serviceNow.Add(session.DefaultSessionTTL))
-		_, err := expired.Authenticate(context.Background(), verified.SessionToken)
+		_, err := expired.Authenticate(context.Background(), verified.SessionToken, companyID)
 		require.ErrorIs(t, err, session.ErrInvalidToken)
 	})
 
@@ -311,24 +362,24 @@ func TestAuthenticate(t *testing.T) {
 
 		repo := newFakeRepository()
 		svc := newTestService(t, repo, serviceNow)
-		started, err := svc.StartLogin(context.Background(), session.StartLoginInput{UserID: uuid.New()})
+		started, err := svc.StartLogin(context.Background(), session.StartLoginInput{CompanyID: companyID, UserID: uuid.New()})
 		require.NoError(t, err)
-		verified, err := svc.VerifyLogin(context.Background(), started.LinkToken)
+		verified, err := svc.VerifyLogin(context.Background(), started.LinkToken, companyID)
 		require.NoError(t, err)
 
-		_, err = svc.Authenticate(context.Background(), verified.SessionToken)
+		_, err = svc.Authenticate(context.Background(), verified.SessionToken, companyID)
 		require.NoError(t, err)
 		assert.Equal(t, 0, repo.updateLastSeenCalls)
 
 		svc = newTestService(t, repo, serviceNow.Add(session.DefaultLastSeenThrottle))
-		got, err := svc.Authenticate(context.Background(), verified.SessionToken)
+		got, err := svc.Authenticate(context.Background(), verified.SessionToken, companyID)
 		require.NoError(t, err)
 		assert.Equal(t, 1, repo.updateLastSeenCalls)
 		assert.True(t, got.LastSeenAt.Equal(serviceNow.Add(session.DefaultLastSeenThrottle)))
 
 		repo.updateLastSeenErr = errors.New("db down")
 		svc = newTestService(t, repo, serviceNow.Add(2*session.DefaultLastSeenThrottle))
-		got, err = svc.Authenticate(context.Background(), verified.SessionToken)
+		got, err = svc.Authenticate(context.Background(), verified.SessionToken, companyID)
 		require.NoError(t, err)
 		assert.Equal(t, 2, repo.updateLastSeenCalls)
 		assert.True(t, got.LastSeenAt.Equal(serviceNow.Add(session.DefaultLastSeenThrottle)))
@@ -340,16 +391,17 @@ func TestLogout(t *testing.T) {
 
 	repo := newFakeRepository()
 	svc := newTestService(t, repo, serviceNow)
-	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{UserID: uuid.New()})
+	companyID := uuid.New()
+	started, err := svc.StartLogin(context.Background(), session.StartLoginInput{CompanyID: companyID, UserID: uuid.New()})
 	require.NoError(t, err)
-	verified, err := svc.VerifyLogin(context.Background(), started.LinkToken)
+	verified, err := svc.VerifyLogin(context.Background(), started.LinkToken, companyID)
 	require.NoError(t, err)
 
 	require.NoError(t, svc.Logout(context.Background(), verified.Session.ID))
 	require.NoError(t, svc.Logout(context.Background(), verified.Session.ID))
 	require.NoError(t, svc.Logout(context.Background(), uuid.New()))
 
-	_, err = svc.Authenticate(context.Background(), verified.SessionToken)
+	_, err = svc.Authenticate(context.Background(), verified.SessionToken, companyID)
 	require.ErrorIs(t, err, session.ErrInvalidToken)
 
 	require.ErrorIs(t, svc.Revoke(context.Background(), uuid.Nil), session.ErrNotFound)

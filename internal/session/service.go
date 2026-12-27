@@ -19,8 +19,8 @@ const (
 
 type Repository interface {
 	CreatePending(ctx context.Context, s Session) (*Session, error)
-	GetByTokenHash(ctx context.Context, tokenHash []byte) (*Session, error)
-	Activate(ctx context.Context, linkTokenHash, newTokenHash []byte, now time.Time, expiresAt time.Time) (*Session, error)
+	GetByTokenHash(ctx context.Context, companyID uuid.UUID, tokenHash []byte) (*Session, error)
+	Activate(ctx context.Context, companyID uuid.UUID, linkTokenHash, newTokenHash []byte, now time.Time, expiresAt time.Time) (*Session, error)
 	UpdateLastSeen(ctx context.Context, id uuid.UUID, now time.Time) error
 	Revoke(ctx context.Context, id uuid.UUID, now time.Time) (*Session, error)
 }
@@ -84,6 +84,7 @@ func positiveOrDefault(name string, value, defaultValue time.Duration) (time.Dur
 }
 
 type StartLoginInput struct {
+	CompanyID uuid.UUID
 	UserID    uuid.UUID
 	IP        netip.Addr
 	UserAgent string
@@ -100,7 +101,7 @@ func (s *Service) StartLogin(ctx context.Context, input StartLoginInput) (*Start
 		return nil, err
 	}
 
-	pending, err := NewPending(input.UserID, linkTokenHash, s.now(), s.linkTTL, input.IP, input.UserAgent)
+	pending, err := NewPending(input.CompanyID, input.UserID, linkTokenHash, s.now(), s.linkTTL, input.IP, input.UserAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -121,8 +122,8 @@ type VerifyLoginResult struct {
 	SessionToken string
 }
 
-func (s *Service) VerifyLogin(ctx context.Context, linkToken string) (*VerifyLoginResult, error) {
-	if linkToken == "" {
+func (s *Service) VerifyLogin(ctx context.Context, linkToken string, companyID uuid.UUID) (*VerifyLoginResult, error) {
+	if linkToken == "" || companyID == uuid.Nil {
 		return nil, ErrInvalidLink
 	}
 
@@ -134,6 +135,7 @@ func (s *Service) VerifyLogin(ctx context.Context, linkToken string) (*VerifyLog
 	now := s.now().UTC()
 	activated, err := s.repository.Activate(
 		ctx,
+		companyID,
 		HashToken(linkToken),
 		sessionTokenHash,
 		now,
@@ -153,12 +155,12 @@ func (s *Service) VerifyLogin(ctx context.Context, linkToken string) (*VerifyLog
 	}, nil
 }
 
-func (s *Service) Authenticate(ctx context.Context, token string) (*Session, error) {
-	if token == "" {
+func (s *Service) Authenticate(ctx context.Context, token string, companyID uuid.UUID) (*Session, error) {
+	if token == "" || companyID == uuid.Nil {
 		return nil, ErrInvalidToken
 	}
 
-	session, err := s.repository.GetByTokenHash(ctx, HashToken(token))
+	session, err := s.repository.GetByTokenHash(ctx, companyID, HashToken(token))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil, ErrInvalidToken

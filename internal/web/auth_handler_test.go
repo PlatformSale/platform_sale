@@ -24,13 +24,15 @@ import (
 )
 
 type fakeAuthService struct {
-	requestInput auth.RequestLinkInput
-	requestErr   error
-	requestCalls int
-	verifyToken  string
-	verifyResult *auth.VerifyLinkResult
-	verifyErr    error
-	verifyCalls  int
+	requestInput    auth.RequestLinkInput
+	requestErr      error
+	requestCalls    int
+	verifyToken     string
+	verifyCompanyID uuid.UUID
+	linkCompanyID   uuid.UUID
+	verifyResult    *auth.VerifyLinkResult
+	verifyErr       error
+	verifyCalls     int
 }
 
 func (s *fakeAuthService) RequestLink(_ context.Context, input auth.RequestLinkInput) error {
@@ -39,11 +41,15 @@ func (s *fakeAuthService) RequestLink(_ context.Context, input auth.RequestLinkI
 	return s.requestErr
 }
 
-func (s *fakeAuthService) VerifyLink(_ context.Context, linkToken string) (*auth.VerifyLinkResult, error) {
+func (s *fakeAuthService) VerifyLink(_ context.Context, linkToken string, companyID uuid.UUID) (*auth.VerifyLinkResult, error) {
 	s.verifyCalls++
 	s.verifyToken = linkToken
+	s.verifyCompanyID = companyID
 	if s.verifyErr != nil {
 		return nil, s.verifyErr
+	}
+	if s.linkCompanyID != uuid.Nil && s.linkCompanyID != companyID {
+		return nil, session.ErrInvalidLink
 	}
 
 	return s.verifyResult, nil
@@ -98,7 +104,7 @@ func newAuthTestEnv(t *testing.T) *authTestEnv {
 
 	tenant := &company.Company{ID: uuid.New(), Domain: "acme.main-domain.com", State: company.StateActive}
 	u := &user.User{ID: uuid.New(), CompanyID: tenant.ID, Email: "user@example.com", State: user.StateActive}
-	current := &session.Session{ID: uuid.New(), UserID: u.ID, ExpiresAt: time.Now().Add(time.Hour)}
+	current := &session.Session{ID: uuid.New(), UserID: u.ID, CompanyID: tenant.ID, ExpiresAt: time.Now().Add(time.Hour)}
 
 	env := &authTestEnv{
 		authService:   &fakeAuthService{},
@@ -224,7 +230,7 @@ func TestAuthHandlerVerifyLink(t *testing.T) {
 
 		env := newAuthTestEnv(t)
 		env.authService.verifyResult = &auth.VerifyLinkResult{
-			Session:      &session.Session{ID: env.current.ID, UserID: env.user.ID, ExpiresAt: expiresAt},
+			Session:      &session.Session{ID: env.current.ID, UserID: env.user.ID, CompanyID: env.tenant.ID, ExpiresAt: expiresAt},
 			SessionToken: "session-token",
 			User:         env.user,
 		}
@@ -233,6 +239,7 @@ func TestAuthHandlerVerifyLink(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, "link-token", env.authService.verifyToken)
+		assert.Equal(t, env.tenant.ID, env.authService.verifyCompanyID)
 
 		var body struct {
 			User struct {
@@ -265,6 +272,45 @@ func TestAuthHandlerVerifyLink(t *testing.T) {
 		assert.NotEmpty(t, csrfCookie.Value)
 		assert.False(t, csrfCookie.HttpOnly)
 		assert.True(t, csrfCookie.Secure)
+	})
+
+	t.Run("missing tenant", func(t *testing.T) {
+		t.Parallel()
+
+		env := newAuthTestEnv(t)
+		engine := gin.New()
+		handler, err := web.NewAuthHandler(env.authService, env.logout, env.users, web.NewCSRFMiddleware(env.codec, true), true)
+		require.NoError(t, err)
+		require.NoError(t, handler.RegisterRoutes(engine.Group("/api"), web.NewSessionMiddleware(env.authenticator, true)))
+
+		req := httptest.NewRequest(http.MethodPost, "http://acme.main-domain.com/api/auth/verify-link", strings.NewReader(`{"token":"link-token"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		assert.Equal(t, 0, env.authService.verifyCalls)
+		assert.Empty(t, rec.Result().Cookies())
+	})
+
+	t.Run("cross-tenant link is rejected without issuing cookies", func(t *testing.T) {
+		t.Parallel()
+
+		env := newAuthTestEnv(t)
+		otherTenant := &company.Company{ID: uuid.New(), Domain: "other.main-domain.com", State: company.StateActive}
+		env.authService.linkCompanyID = otherTenant.ID
+		env.authService.verifyResult = &auth.VerifyLinkResult{
+			Session:      &session.Session{ID: uuid.New(), UserID: env.user.ID, CompanyID: otherTenant.ID, ExpiresAt: expiresAt},
+			SessionToken: "session-token",
+			User:         env.user,
+		}
+
+		rec := env.do(http.MethodPost, "/api/auth/verify-link", `{"token":"link-token"}`, nil)
+
+		assert.Equal(t, env.tenant.ID, env.authService.verifyCompanyID)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_link"}`, rec.Body.String())
+		assert.Empty(t, rec.Result().Cookies())
 	})
 
 	t.Run("invalid link", func(t *testing.T) {
@@ -375,6 +421,31 @@ func TestAuthHandlerLogout(t *testing.T) {
 		assert.Equal(t, 0, env.logout.calls)
 	})
 
+	t.Run("session from another tenant is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		env := newAuthTestEnv(t)
+		env.current.CompanyID = uuid.New()
+		csrfToken, err := env.codec.Issue()
+		require.NoError(t, err)
+
+		rec := env.do(
+			http.MethodPost,
+			"/api/auth/logout",
+			"",
+			map[string]string{"X-CSRF-Token": csrfToken},
+			&http.Cookie{Name: "__Host-session", Value: "session-token"},
+			&http.Cookie{Name: "__Host-csrf", Value: csrfToken},
+		)
+
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Equal(t, 0, env.logout.calls)
+		cookies := rec.Result().Cookies()
+		require.Len(t, cookies, 1)
+		assert.Equal(t, "__Host-session", cookies[0].Name)
+		assert.Equal(t, -1, cookies[0].MaxAge)
+	})
+
 	t.Run("logout error", func(t *testing.T) {
 		t.Parallel()
 
@@ -441,6 +512,20 @@ func TestAuthHandlerMe(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Empty(t, rec.Result().Cookies())
+	})
+
+	t.Run("session from another tenant is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		env := newAuthTestEnv(t)
+		env.current.CompanyID = uuid.New()
+		rec := env.do(http.MethodGet, "/api/auth/me", "", nil, &http.Cookie{Name: "__Host-session", Value: "session-token"})
+
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		cookies := rec.Result().Cookies()
+		require.Len(t, cookies, 1)
+		assert.Equal(t, "__Host-session", cookies[0].Name)
+		assert.Equal(t, -1, cookies[0].MaxAge)
 	})
 
 	t.Run("requires session", func(t *testing.T) {

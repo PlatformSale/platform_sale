@@ -21,10 +21,11 @@ SET token_hash = $1,
     last_seen_at = $3,
     expires_at = $4
 WHERE token_hash = $5
+  AND company_id = $6
   AND activated_at IS NULL
   AND revoked_at IS NULL
-  AND expires_at > $6
-RETURNING id, user_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
+  AND expires_at > $7
+RETURNING id, user_id, company_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
 `
 
 type ActivateSessionParams struct {
@@ -33,12 +34,14 @@ type ActivateSessionParams struct {
 	LastSeenAt    time.Time
 	ExpiresAt     time.Time
 	LinkTokenHash []byte
+	CompanyID     uuid.UUID
 	Now           time.Time
 }
 
 type ActivateSessionRow struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
+	CompanyID   uuid.UUID
 	TokenHash   []byte
 	CreatedAt   time.Time
 	ActivatedAt pgtype.Timestamptz
@@ -56,12 +59,14 @@ func (q *Queries) ActivateSession(ctx context.Context, arg ActivateSessionParams
 		arg.LastSeenAt,
 		arg.ExpiresAt,
 		arg.LinkTokenHash,
+		arg.CompanyID,
 		arg.Now,
 	)
 	var i ActivateSessionRow
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
+		&i.CompanyID,
 		&i.TokenHash,
 		&i.CreatedAt,
 		&i.ActivatedAt,
@@ -75,13 +80,14 @@ func (q *Queries) ActivateSession(ctx context.Context, arg ActivateSessionParams
 }
 
 const createSession = `-- name: CreateSession :one
-INSERT INTO sessions (user_id, token_hash, created_at, last_seen_at, expires_at, ip, user_agent)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, user_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
+INSERT INTO sessions (user_id, company_id, token_hash, created_at, last_seen_at, expires_at, ip, user_agent)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, user_id, company_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
 `
 
 type CreateSessionParams struct {
 	UserID     uuid.UUID
+	CompanyID  uuid.UUID
 	TokenHash  []byte
 	CreatedAt  time.Time
 	LastSeenAt time.Time
@@ -93,6 +99,7 @@ type CreateSessionParams struct {
 type CreateSessionRow struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
+	CompanyID   uuid.UUID
 	TokenHash   []byte
 	CreatedAt   time.Time
 	ActivatedAt pgtype.Timestamptz
@@ -106,6 +113,7 @@ type CreateSessionRow struct {
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (CreateSessionRow, error) {
 	row := q.db.QueryRow(ctx, createSession,
 		arg.UserID,
+		arg.CompanyID,
 		arg.TokenHash,
 		arg.CreatedAt,
 		arg.LastSeenAt,
@@ -117,6 +125,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (C
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
+		&i.CompanyID,
 		&i.TokenHash,
 		&i.CreatedAt,
 		&i.ActivatedAt,
@@ -130,7 +139,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (C
 }
 
 const getSessionByID = `-- name: GetSessionByID :one
-SELECT id, user_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
+SELECT id, user_id, company_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
 FROM sessions
 WHERE id = $1
 `
@@ -138,6 +147,7 @@ WHERE id = $1
 type GetSessionByIDRow struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
+	CompanyID   uuid.UUID
 	TokenHash   []byte
 	CreatedAt   time.Time
 	ActivatedAt pgtype.Timestamptz
@@ -154,6 +164,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, id uuid.UUID) (GetSessionB
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
+		&i.CompanyID,
 		&i.TokenHash,
 		&i.CreatedAt,
 		&i.ActivatedAt,
@@ -167,14 +178,21 @@ func (q *Queries) GetSessionByID(ctx context.Context, id uuid.UUID) (GetSessionB
 }
 
 const getSessionByTokenHash = `-- name: GetSessionByTokenHash :one
-SELECT id, user_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
+SELECT id, user_id, company_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
 FROM sessions
 WHERE token_hash = $1
+  AND company_id = $2
 `
+
+type GetSessionByTokenHashParams struct {
+	TokenHash []byte
+	CompanyID uuid.UUID
+}
 
 type GetSessionByTokenHashRow struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
+	CompanyID   uuid.UUID
 	TokenHash   []byte
 	CreatedAt   time.Time
 	ActivatedAt pgtype.Timestamptz
@@ -185,12 +203,13 @@ type GetSessionByTokenHashRow struct {
 	UserAgent   pgtype.Text
 }
 
-func (q *Queries) GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (GetSessionByTokenHashRow, error) {
-	row := q.db.QueryRow(ctx, getSessionByTokenHash, tokenHash)
+func (q *Queries) GetSessionByTokenHash(ctx context.Context, arg GetSessionByTokenHashParams) (GetSessionByTokenHashRow, error) {
+	row := q.db.QueryRow(ctx, getSessionByTokenHash, arg.TokenHash, arg.CompanyID)
 	var i GetSessionByTokenHashRow
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
+		&i.CompanyID,
 		&i.TokenHash,
 		&i.CreatedAt,
 		&i.ActivatedAt,
@@ -207,7 +226,7 @@ const revokeSession = `-- name: RevokeSession :one
 UPDATE sessions
 SET revoked_at = $1
 WHERE id = $2 AND revoked_at IS NULL
-RETURNING id, user_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
+RETURNING id, user_id, company_id, token_hash, created_at, activated_at, last_seen_at, expires_at, revoked_at, ip, user_agent
 `
 
 type RevokeSessionParams struct {
@@ -218,6 +237,7 @@ type RevokeSessionParams struct {
 type RevokeSessionRow struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
+	CompanyID   uuid.UUID
 	TokenHash   []byte
 	CreatedAt   time.Time
 	ActivatedAt pgtype.Timestamptz
@@ -234,6 +254,7 @@ func (q *Queries) RevokeSession(ctx context.Context, arg RevokeSessionParams) (R
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
+		&i.CompanyID,
 		&i.TokenHash,
 		&i.CreatedAt,
 		&i.ActivatedAt,

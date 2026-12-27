@@ -7,6 +7,7 @@ var (
 	ErrInvalidToken     = errors.New("invalid session token")
 	ErrInvalidLink      = errors.New("invalid login link")
 	ErrInvalidConfig    = errors.New("invalid session config")
+	ErrInvalidCompanyID = errors.New("invalid session company id")
 	ErrInvalidUserID    = errors.New("invalid session user id")
 	ErrInvalidTokenHash = errors.New("invalid session token hash")
 	ErrInvalidTTL       = errors.New("invalid session ttl")

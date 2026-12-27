@@ -55,16 +55,19 @@ type fakeSessions struct {
 	verifyResult    *session.VerifyLoginResult
 	verifyErr       error
 	verifyToken     string
+	verifyCompanyID uuid.UUID
 	verifyCalls     int
 	revoked         []uuid.UUID
 	revokeErr       error
 	authenticate    *session.Session
 	authenticateErr error
 	authToken       string
+	authCompanyID   uuid.UUID
 }
 
-func (s *fakeSessions) Authenticate(_ context.Context, token string) (*session.Session, error) {
+func (s *fakeSessions) Authenticate(_ context.Context, token string, companyID uuid.UUID) (*session.Session, error) {
 	s.authToken = token
+	s.authCompanyID = companyID
 	if s.authenticateErr != nil {
 		return nil, s.authenticateErr
 	}
@@ -82,9 +85,10 @@ func (s *fakeSessions) StartLogin(_ context.Context, input session.StartLoginInp
 	return s.startResult, nil
 }
 
-func (s *fakeSessions) VerifyLogin(_ context.Context, linkToken string) (*session.VerifyLoginResult, error) {
+func (s *fakeSessions) VerifyLogin(_ context.Context, linkToken string, companyID uuid.UUID) (*session.VerifyLoginResult, error) {
 	s.verifyCalls++
 	s.verifyToken = linkToken
+	s.verifyCompanyID = companyID
 	if s.verifyErr != nil {
 		return nil, s.verifyErr
 	}
@@ -118,6 +122,10 @@ func newTestService(t *testing.T, users auth.UserRepository, sessions auth.Sessi
 	require.NoError(t, err)
 
 	return svc
+}
+
+func baseVerifyUsers(u *user.User) *fakeUsers {
+	return &fakeUsers{byID: map[uuid.UUID]*user.User{u.ID: u}}
 }
 
 func TestNewService(t *testing.T) {
@@ -177,6 +185,7 @@ func TestRequestLink(t *testing.T) {
 		require.NoError(t, svc.RequestLink(context.Background(), input))
 
 		require.Equal(t, 1, sessions.startCalls)
+		assert.Equal(t, companyID, sessions.startInput.CompanyID)
 		assert.Equal(t, activeUser.ID, sessions.startInput.UserID)
 		assert.Equal(t, input.IP, sessions.startInput.IP)
 		assert.Equal(t, "agent", sessions.startInput.UserAgent)
@@ -273,7 +282,7 @@ func TestVerifyLink(t *testing.T) {
 
 	companyID := uuid.New()
 	activeUser := &user.User{ID: uuid.New(), CompanyID: companyID, Email: "user@example.com", State: user.StateActive}
-	activatedSession := &session.Session{ID: uuid.New(), UserID: activeUser.ID}
+	activatedSession := &session.Session{ID: uuid.New(), UserID: activeUser.ID, CompanyID: companyID}
 
 	t.Run("activates session for active user", func(t *testing.T) {
 		t.Parallel()
@@ -284,12 +293,13 @@ func TestVerifyLink(t *testing.T) {
 		users := &fakeUsers{byID: map[uuid.UUID]*user.User{activeUser.ID: activeUser}}
 		svc := newTestService(t, users, sessions, &fakeSender{}, auth.Config{})
 
-		result, err := svc.VerifyLink(context.Background(), "link-token")
+		result, err := svc.VerifyLink(context.Background(), "link-token", companyID)
 		require.NoError(t, err)
 		assert.Equal(t, activatedSession, result.Session)
 		assert.Equal(t, "session-token", result.SessionToken)
 		assert.Equal(t, activeUser, result.User)
 		assert.Equal(t, "link-token", sessions.verifyToken)
+		assert.Equal(t, companyID, sessions.verifyCompanyID)
 		assert.Empty(t, sessions.revoked)
 	})
 
@@ -299,9 +309,50 @@ func TestVerifyLink(t *testing.T) {
 		sessions := &fakeSessions{verifyErr: session.ErrInvalidLink}
 		svc := newTestService(t, &fakeUsers{}, sessions, &fakeSender{}, auth.Config{})
 
-		_, err := svc.VerifyLink(context.Background(), "bad")
+		_, err := svc.VerifyLink(context.Background(), "bad", companyID)
 		require.ErrorIs(t, err, session.ErrInvalidLink)
 		assert.Empty(t, sessions.revoked)
+	})
+
+	t.Run("missing company", func(t *testing.T) {
+		t.Parallel()
+
+		sessions := &fakeSessions{verifyResult: &session.VerifyLoginResult{Session: activatedSession, SessionToken: "session-token"}}
+		svc := newTestService(t, baseVerifyUsers(activeUser), sessions, &fakeSender{}, auth.Config{})
+
+		_, err := svc.VerifyLink(context.Background(), "link-token", uuid.Nil)
+		require.ErrorIs(t, err, session.ErrInvalidLink)
+		assert.Equal(t, 0, sessions.verifyCalls)
+		assert.Empty(t, sessions.revoked)
+	})
+
+	t.Run("session from another company revokes activated session", func(t *testing.T) {
+		t.Parallel()
+
+		otherSession := &session.Session{ID: uuid.New(), UserID: activeUser.ID, CompanyID: uuid.New()}
+		sessions := &fakeSessions{
+			verifyResult: &session.VerifyLoginResult{Session: otherSession, SessionToken: "session-token"},
+		}
+		svc := newTestService(t, baseVerifyUsers(activeUser), sessions, &fakeSender{}, auth.Config{})
+
+		_, err := svc.VerifyLink(context.Background(), "link-token", companyID)
+		require.ErrorIs(t, err, session.ErrInvalidLink)
+		assert.Equal(t, []uuid.UUID{otherSession.ID}, sessions.revoked)
+	})
+
+	t.Run("user from another company revokes activated session", func(t *testing.T) {
+		t.Parallel()
+
+		otherUser := &user.User{ID: activeUser.ID, CompanyID: uuid.New(), Email: activeUser.Email, State: user.StateActive}
+		sessions := &fakeSessions{
+			verifyResult: &session.VerifyLoginResult{Session: activatedSession, SessionToken: "session-token"},
+		}
+		users := &fakeUsers{byID: map[uuid.UUID]*user.User{activeUser.ID: otherUser}}
+		svc := newTestService(t, users, sessions, &fakeSender{}, auth.Config{})
+
+		_, err := svc.VerifyLink(context.Background(), "link-token", companyID)
+		require.ErrorIs(t, err, session.ErrInvalidLink)
+		assert.Equal(t, []uuid.UUID{activatedSession.ID}, sessions.revoked)
 	})
 
 	t.Run("inactive user revokes activated session", func(t *testing.T) {
@@ -314,7 +365,7 @@ func TestVerifyLink(t *testing.T) {
 		users := &fakeUsers{byID: map[uuid.UUID]*user.User{activeUser.ID: inactive}}
 		svc := newTestService(t, users, sessions, &fakeSender{}, auth.Config{})
 
-		_, err := svc.VerifyLink(context.Background(), "link-token")
+		_, err := svc.VerifyLink(context.Background(), "link-token", companyID)
 		require.ErrorIs(t, err, session.ErrInvalidLink)
 		assert.Equal(t, []uuid.UUID{activatedSession.ID}, sessions.revoked)
 	})
@@ -327,7 +378,7 @@ func TestVerifyLink(t *testing.T) {
 		}
 		svc := newTestService(t, &fakeUsers{}, sessions, &fakeSender{}, auth.Config{})
 
-		_, err := svc.VerifyLink(context.Background(), "link-token")
+		_, err := svc.VerifyLink(context.Background(), "link-token", companyID)
 		require.ErrorIs(t, err, session.ErrInvalidLink)
 		assert.Equal(t, []uuid.UUID{activatedSession.ID}, sessions.revoked)
 	})
@@ -341,7 +392,7 @@ func TestVerifyLink(t *testing.T) {
 		users := &fakeUsers{err: errors.New("db down")}
 		svc := newTestService(t, users, sessions, &fakeSender{}, auth.Config{})
 
-		_, err := svc.VerifyLink(context.Background(), "link-token")
+		_, err := svc.VerifyLink(context.Background(), "link-token", companyID)
 		require.Error(t, err)
 		assert.Empty(t, sessions.revoked)
 	})
@@ -352,7 +403,7 @@ func TestAuthenticate(t *testing.T) {
 
 	companyID := uuid.New()
 	activeUser := &user.User{ID: uuid.New(), CompanyID: companyID, Email: "user@example.com", State: user.StateActive}
-	current := &session.Session{ID: uuid.New(), UserID: activeUser.ID}
+	current := &session.Session{ID: uuid.New(), UserID: activeUser.ID, CompanyID: companyID}
 
 	t.Run("active user", func(t *testing.T) {
 		t.Parallel()
@@ -361,9 +412,10 @@ func TestAuthenticate(t *testing.T) {
 		users := &fakeUsers{byID: map[uuid.UUID]*user.User{activeUser.ID: activeUser}}
 		svc := newTestService(t, users, sessions, &fakeSender{}, auth.Config{})
 
-		got, err := svc.Authenticate(context.Background(), "session-token")
+		got, err := svc.Authenticate(context.Background(), "session-token", companyID)
 		require.NoError(t, err)
 		assert.Equal(t, current, got)
+		assert.Equal(t, companyID, sessions.authCompanyID)
 		assert.Empty(t, sessions.revoked)
 	})
 
@@ -373,9 +425,46 @@ func TestAuthenticate(t *testing.T) {
 		sessions := &fakeSessions{authenticateErr: session.ErrInvalidToken}
 		svc := newTestService(t, &fakeUsers{}, sessions, &fakeSender{}, auth.Config{})
 
-		_, err := svc.Authenticate(context.Background(), "bad")
+		_, err := svc.Authenticate(context.Background(), "bad", companyID)
 		require.ErrorIs(t, err, session.ErrInvalidToken)
 		assert.Empty(t, sessions.revoked)
+	})
+
+	t.Run("missing company", func(t *testing.T) {
+		t.Parallel()
+
+		sessions := &fakeSessions{authenticate: current}
+		svc := newTestService(t, baseVerifyUsers(activeUser), sessions, &fakeSender{}, auth.Config{})
+
+		_, err := svc.Authenticate(context.Background(), "session-token", uuid.Nil)
+		require.ErrorIs(t, err, session.ErrInvalidToken)
+		assert.Empty(t, sessions.revoked)
+	})
+
+	t.Run("session from another company is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		otherCompanyID := uuid.New()
+		otherSession := &session.Session{ID: current.ID, UserID: activeUser.ID, CompanyID: otherCompanyID}
+		sessions := &fakeSessions{authenticate: otherSession}
+		svc := newTestService(t, baseVerifyUsers(activeUser), sessions, &fakeSender{}, auth.Config{})
+
+		_, err := svc.Authenticate(context.Background(), "session-token", companyID)
+		require.ErrorIs(t, err, session.ErrInvalidToken)
+		assert.Empty(t, sessions.revoked)
+	})
+
+	t.Run("user from another company revokes session", func(t *testing.T) {
+		t.Parallel()
+
+		otherUser := &user.User{ID: activeUser.ID, CompanyID: uuid.New(), Email: activeUser.Email, State: user.StateActive}
+		sessions := &fakeSessions{authenticate: current}
+		users := &fakeUsers{byID: map[uuid.UUID]*user.User{activeUser.ID: otherUser}}
+		svc := newTestService(t, users, sessions, &fakeSender{}, auth.Config{})
+
+		_, err := svc.Authenticate(context.Background(), "session-token", companyID)
+		require.ErrorIs(t, err, session.ErrInvalidToken)
+		assert.Equal(t, []uuid.UUID{current.ID}, sessions.revoked)
 	})
 
 	t.Run("inactive user revokes session", func(t *testing.T) {
@@ -386,7 +475,7 @@ func TestAuthenticate(t *testing.T) {
 		users := &fakeUsers{byID: map[uuid.UUID]*user.User{activeUser.ID: inactive}}
 		svc := newTestService(t, users, sessions, &fakeSender{}, auth.Config{})
 
-		_, err := svc.Authenticate(context.Background(), "session-token")
+		_, err := svc.Authenticate(context.Background(), "session-token", companyID)
 		require.ErrorIs(t, err, session.ErrInvalidToken)
 		assert.Equal(t, []uuid.UUID{current.ID}, sessions.revoked)
 	})
@@ -397,7 +486,7 @@ func TestAuthenticate(t *testing.T) {
 		sessions := &fakeSessions{authenticate: current}
 		svc := newTestService(t, &fakeUsers{}, sessions, &fakeSender{}, auth.Config{})
 
-		_, err := svc.Authenticate(context.Background(), "session-token")
+		_, err := svc.Authenticate(context.Background(), "session-token", companyID)
 		require.ErrorIs(t, err, session.ErrInvalidToken)
 		assert.Equal(t, []uuid.UUID{current.ID}, sessions.revoked)
 	})
