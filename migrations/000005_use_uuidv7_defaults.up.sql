@@ -1,0 +1,5 @@
+ALTER TABLE companies
+    ALTER COLUMN id SET DEFAULT uuidv7();
+
+ALTER TABLE users
+    ALTER COLUMN id SET DEFAULT uuidv7();

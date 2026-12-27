@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -17,6 +18,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/PlatformSale/platform_sale/internal/auth"
+	companypostgres "github.com/PlatformSale/platform_sale/internal/company/postgres"
 	"github.com/PlatformSale/platform_sale/internal/platform/config"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
 	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
@@ -27,6 +30,9 @@ import (
 	"github.com/PlatformSale/platform_sale/internal/registration"
 	"github.com/PlatformSale/platform_sale/internal/registration/jobs"
 	registrationpostgres "github.com/PlatformSale/platform_sale/internal/registration/postgres"
+	"github.com/PlatformSale/platform_sale/internal/session"
+	sessionpostgres "github.com/PlatformSale/platform_sale/internal/session/postgres"
+	userpostgres "github.com/PlatformSale/platform_sale/internal/user/postgres"
 	"github.com/PlatformSale/platform_sale/internal/web"
 )
 
@@ -119,8 +125,35 @@ func run() error {
 		return err
 	}
 
+	companies := companypostgres.NewRepository(pool)
+	users := userpostgres.NewRepository(pool)
+	sessions := sessionpostgres.NewRepository(pool)
+
+	sessionService, err := session.NewService(sessions, session.Config{})
+	if err != nil {
+		return fmt.Errorf("create session service: %w", err)
+	}
+
+	authService, err := auth.NewService(users, sessionService, sender, auth.Config{
+		Scheme: schemeFromBaseURL(cfg.Server.PublicBaseURL()),
+	})
+	if err != nil {
+		return fmt.Errorf("create auth service: %w", err)
+	}
+
+	csrfMiddleware := web.NewCSRFMiddleware(csrfCodec, cfg.Server.CookieSecure)
+	sessionMiddleware := web.NewSessionMiddleware(authService, cfg.Server.CookieSecure)
+	authHandler, err := web.NewAuthHandler(authService, sessionService, users, csrfMiddleware, cfg.Server.CookieSecure)
+	if err != nil {
+		return fmt.Errorf("create auth handler: %w", err)
+	}
+
 	tenantEngine := gin.New()
 	tenantEngine.Use(gin.Recovery())
+	tenantEngine.Use(web.TenantMiddleware(companies))
+	if err := authHandler.RegisterRoutes(tenantEngine, sessionMiddleware); err != nil {
+		return err
+	}
 
 	router, err := web.NewHostRouter(cfg.Server.PlatformDomain, mainEngine, tenantEngine)
 	if err != nil {
@@ -189,4 +222,13 @@ func deriveKey(secret, label string) []byte {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(label))
 	return mac.Sum(nil)
+}
+
+func schemeFromBaseURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err == nil && parsed.Scheme != "" {
+		return parsed.Scheme
+	}
+
+	return auth.DefaultScheme
 }
