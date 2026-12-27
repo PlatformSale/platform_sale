@@ -26,3 +26,12 @@ func (s *LogSender) SendConfirmation(_ context.Context, to, companyName, confirm
 
 	return nil
 }
+
+func (s *LogSender) SendLoginLink(_ context.Context, to, loginURL string) error {
+	s.logger.Info("login link email",
+		"to", to,
+		"login_url", loginURL,
+	)
+
+	return nil
+}
