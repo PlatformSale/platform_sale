@@ -32,7 +32,7 @@ Root Makefile shortcuts:
 Run from the Dev Container:
 
 - Apply migrations: `go run ./cmd/migrate` (applies both application and River migrations)
-- Reset the development database: `make db-reset` (or `go run ./cmd/db-reset`). Requires `APP_ENV=development` and typing the exact database name to confirm. Stop the Go server and River worker first. Permanently deletes all objects and data in schema `public`, including River jobs and migration history, then reapplies application and River migrations. Other schemas are not reset. The schema reset is transactional, but migrations run after it commits; if migrations fail, fix the cause and run `go run ./cmd/migrate`.
+- Reset the development database: `make db-reset` (or `go run ./cmd/db-reset`). Requires `APP_ENV=development`, a `DB_NAME` ending with `_development`, and typing the exact database name to confirm. Stop the Go server and River worker first. Permanently deletes all objects and data in schema `public`, including River jobs and migration history, then reapplies application and River migrations. Other schemas are not reset. The schema reset is transactional, but migrations run after it commits; if migrations fail, fix the cause and run `go run ./cmd/migrate`.
 - Roll back the last migration: `go run ./cmd/rollback` (use `-steps N` to roll back more)
 - Start the HTTP server and River worker: `go run ./cmd/server`
 - Regenerate database code after changing SQL: `go tool sqlc generate`

@@ -24,6 +24,34 @@ func TestRunRejectsNonDevelopment(t *testing.T) {
 	}
 }
 
+func TestRunChecksDatabaseNameBeforeConfirmation(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("DB_HOST", "postgres")
+	t.Setenv("DB_USER", "postgres")
+	for _, name := range []string{
+		"platform_sale", "platform_sale_production", "platform_sale_test",
+		"platform_sale_development_backup", "platform_sale_DEVELOPMENT",
+		"platform_sale_development ", "platform_sale_development", "other_development",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("DB_NAME", name)
+			var output bytes.Buffer
+			// Empty input cancels allowed names before any database connection.
+			err := run(strings.NewReader(""), &output)
+			if err == nil {
+				t.Fatal("expected rejection or cancelled confirmation")
+			}
+			if strings.HasSuffix(name, "_development") {
+				if output.Len() == 0 || !strings.Contains(err.Error(), "read confirmation") {
+					t.Fatalf("expected confirmation for development database, got %v", err)
+				}
+			} else if output.Len() != 0 || !strings.Contains(err.Error(), "DB_NAME ends with _development") {
+				t.Fatalf("expected database name rejection before confirmation, got %v", err)
+			}
+		})
+	}
+}
+
 func TestConfirmReset(t *testing.T) {
 	db := config.Database{
 		Host: "postgres", Port: "5432", Name: "platform_sale_development",

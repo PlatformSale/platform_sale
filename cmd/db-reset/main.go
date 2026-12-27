@@ -32,6 +32,9 @@ func run(input io.Reader, output io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	if !strings.HasSuffix(cfg.Database.Name, "_development") {
+		return errors.New("database reset is only allowed when DB_NAME ends with _development")
+	}
 	if err := confirmReset(input, output, cfg.Database); err != nil {
 		return err
 	}
