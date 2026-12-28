@@ -70,6 +70,23 @@ func (r *Repository) GetByID(ctx context.Context, id uuid.UUID) (*user.User, err
 	return &result, nil
 }
 
+func (r *Repository) ListByCompanyAndIDs(ctx context.Context, companyID uuid.UUID, ids []uuid.UUID) ([]user.User, error) {
+	rows, err := r.queries.ListUsersByCompanyAndIDs(ctx, ListUsersByCompanyAndIDsParams{
+		CompanyID: companyID,
+		Ids:       ids,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list users by company and ids: %w", err)
+	}
+
+	users := make([]user.User, 0, len(rows))
+	for _, row := range rows {
+		users = append(users, toDomain(row))
+	}
+
+	return users, nil
+}
+
 func (r *Repository) GetByCompanyAndEmail(ctx context.Context, companyID uuid.UUID, email string) (*user.User, error) {
 	row, err := r.queries.GetUserByCompanyAndEmail(ctx, GetUserByCompanyAndEmailParams{
 		CompanyID: companyID,
