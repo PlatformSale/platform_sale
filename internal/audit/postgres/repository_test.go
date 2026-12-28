@@ -115,7 +115,7 @@ func insertRawEntry(
 	t.Helper()
 
 	_, err := pool.Exec(ctx, `
-		INSERT INTO audit_log (id, company_id, actor_type, actor_id, root_entity_type, root_entity_id, entity_type, entity_id, action, changes, created_at)
+		INSERT INTO audit_logs (id, company_id, actor_type, actor_id, root_entity_type, root_entity_id, entity_type, entity_id, action, changes, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)`,
 		id, companyID, actorType, actorID, rootEntityType, rootEntityID, entityType, entityID, action, changes, createdAt,
 	)
@@ -170,7 +170,7 @@ func TestRepositoryCreateAndRoundTrip(t *testing.T) {
 	assert.JSONEq(t, `{}`, string(system.Changes))
 
 	var actorID pgtype.Text
-	err = pool.QueryRow(ctx, "SELECT actor_id FROM audit_log WHERE id = $1", system.ID).Scan(&actorID)
+	err = pool.QueryRow(ctx, "SELECT actor_id FROM audit_logs WHERE id = $1", system.ID).Scan(&actorID)
 	require.NoError(t, err)
 	assert.False(t, actorID.Valid)
 

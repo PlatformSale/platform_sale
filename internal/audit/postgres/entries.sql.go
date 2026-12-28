@@ -15,7 +15,7 @@ import (
 
 const countAuditEntries = `-- name: CountAuditEntries :one
 SELECT COUNT(*)
-FROM audit_log
+FROM audit_logs
 WHERE company_id = $1
   AND ($2::text IS NULL OR root_entity_type = $2::text)
   AND ($3::uuid IS NULL OR root_entity_id = $3::uuid)
@@ -45,7 +45,7 @@ func (q *Queries) CountAuditEntries(ctx context.Context, arg CountAuditEntriesPa
 }
 
 const createAuditEntry = `-- name: CreateAuditEntry :one
-INSERT INTO audit_log (company_id, actor_type, actor_id, root_entity_type, root_entity_id, entity_type, entity_id, action, changes, created_at)
+INSERT INTO audit_logs (company_id, actor_type, actor_id, root_entity_type, root_entity_id, entity_type, entity_id, action, changes, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING id, company_id, actor_type, actor_id, root_entity_type, root_entity_id, entity_type, entity_id, action, changes, created_at
 `
@@ -95,7 +95,7 @@ func (q *Queries) CreateAuditEntry(ctx context.Context, arg CreateAuditEntryPara
 
 const listAuditEntries = `-- name: ListAuditEntries :many
 SELECT id, company_id, actor_type, actor_id, root_entity_type, root_entity_id, entity_type, entity_id, action, changes, created_at
-FROM audit_log
+FROM audit_logs
 WHERE company_id = $1
   AND ($2::text IS NULL OR root_entity_type = $2::text)
   AND ($3::uuid IS NULL OR root_entity_id = $3::uuid)
