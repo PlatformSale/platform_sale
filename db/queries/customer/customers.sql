@@ -1,0 +1,47 @@
+-- name: CreateCustomer :one
+INSERT INTO customers (company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at;
+
+-- name: CreateCompanyDetails :one
+INSERT INTO customer_company_details (id, legal_name, legal_name_short, registration_number, country_code)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, legal_name, legal_name_short, registration_number, country_code;
+
+-- name: CreateIndividualDetails :one
+INSERT INTO customer_individual_details (id, first_name, last_name, middle_name, birth_date)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, first_name, last_name, middle_name, birth_date;
+
+-- name: GetCustomerByID :one
+SELECT id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at
+FROM customers
+WHERE id = $1 AND company_id = $2;
+
+-- name: GetCompanyDetailsByID :one
+SELECT id, legal_name, legal_name_short, registration_number, country_code
+FROM customer_company_details
+WHERE id = $1;
+
+-- name: GetIndividualDetailsByID :one
+SELECT id, first_name, last_name, middle_name, birth_date
+FROM customer_individual_details
+WHERE id = $1;
+
+-- name: ListCustomersByBusinessLine :many
+SELECT id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at
+FROM customers
+WHERE company_id = $1 AND business_line_id = $2
+ORDER BY created_at DESC, id
+LIMIT $3 OFFSET $4;
+
+-- name: UpdateCustomerState :one
+UPDATE customers
+SET state = $1, updated_at = $2
+WHERE id = $3 AND company_id = $4 AND state = $5
+RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at;
+
+-- name: BusinessLineBelongsToCompany :one
+SELECT EXISTS (
+    SELECT 1 FROM business_lines WHERE id = $1 AND company_id = $2
+) AS ok;

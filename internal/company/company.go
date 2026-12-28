@@ -2,18 +2,16 @@ package company
 
 import (
 	"fmt"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/PlatformSale/platform_sale/internal/platform/hostname"
+	platformname "github.com/PlatformSale/platform_sale/internal/platform/name"
 )
 
 const (
-	MaxNameLength   = 255
+	MaxNameLength   = platformname.MaxLength
 	MaxDomainLength = hostname.MaxLength
 )
 
@@ -59,23 +57,12 @@ func (c *Company) Transition(next State) error {
 }
 
 func NormalizeName(raw string) (string, error) {
-	name := strings.TrimSpace(raw)
-	if name == "" {
-		return "", fmt.Errorf("%w: must not be empty", ErrInvalidName)
-	}
-	if !utf8.ValidString(name) {
-		return "", fmt.Errorf("%w: must be valid UTF-8", ErrInvalidName)
-	}
-	if utf8.RuneCountInString(name) > MaxNameLength {
-		return "", fmt.Errorf("%w: must be at most %d characters", ErrInvalidName, MaxNameLength)
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) {
-			return "", fmt.Errorf("%w: must not contain control characters", ErrInvalidName)
-		}
+	normalized, err := platformname.Normalize(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidName, err)
 	}
 
-	return name, nil
+	return normalized, nil
 }
 
 func NormalizeDomain(raw string) (string, error) {

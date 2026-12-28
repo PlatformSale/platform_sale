@@ -2,12 +2,11 @@ package company
 
 import (
 	"fmt"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/PlatformSale/platform_sale/internal/platform/name"
 )
 
 type BusinessLine struct {
@@ -47,21 +46,10 @@ func (l *BusinessLine) Transition(next BusinessLineState) error {
 }
 
 func NormalizeBusinessLineName(raw string) (string, error) {
-	name := strings.TrimSpace(raw)
-	if name == "" {
-		return "", fmt.Errorf("%w: must not be empty", ErrInvalidBusinessLineName)
-	}
-	if !utf8.ValidString(name) {
-		return "", fmt.Errorf("%w: must be valid UTF-8", ErrInvalidBusinessLineName)
-	}
-	if utf8.RuneCountInString(name) > MaxNameLength {
-		return "", fmt.Errorf("%w: must be at most %d characters", ErrInvalidBusinessLineName, MaxNameLength)
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) {
-			return "", fmt.Errorf("%w: must not contain control characters", ErrInvalidBusinessLineName)
-		}
+	normalized, err := name.Normalize(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidBusinessLineName, err)
 	}
 
-	return name, nil
+	return normalized, nil
 }
