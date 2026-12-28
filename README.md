@@ -70,6 +70,8 @@ The company registration flow lives under `/join` on the platform domain (`/join
 
 Tenant hosts serve the office SPA at `/office/` and the auth API under `/api/auth/*` (`request-link`, `verify-link`, `me`, `logout`). Login links point to `/office/login#token=...`; the page submits the token explicitly after the user clicks the confirmation button. API requests use `credentials: "same-origin"` and send the CSRF token from the `__Host-csrf` cookie (or `csrf` when `COOKIE_SECURE=false`) in `X-CSRF-Token`.
 
+Authenticated office APIs are namespaced under `/api/office`: `/api/office/business-lines` and `/api/office/customers` (list, create, detail, state transitions, and `/api/office/customers/:id/bank-accounts` list/create/close). Customer endpoints require a session; mutations additionally require CSRF.
+
 ## License
 
 [MIT](LICENSE)

@@ -19,7 +19,10 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"github.com/PlatformSale/platform_sale/internal/auth"
+	"github.com/PlatformSale/platform_sale/internal/company"
 	companypostgres "github.com/PlatformSale/platform_sale/internal/company/postgres"
+	"github.com/PlatformSale/platform_sale/internal/customer"
+	customerpostgres "github.com/PlatformSale/platform_sale/internal/customer/postgres"
 	"github.com/PlatformSale/platform_sale/internal/platform/config"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
 	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
@@ -149,6 +152,18 @@ func run() error {
 		return fmt.Errorf("create auth handler: %w", err)
 	}
 
+	customerRepository := customerpostgres.NewRepository(pool)
+	customerService := customer.NewService(customerRepository, nil)
+	companyService := company.NewService(companies, nil)
+	businessLineHandler, err := web.NewBusinessLineHandler(companyService)
+	if err != nil {
+		return fmt.Errorf("create business line handler: %w", err)
+	}
+	customerHandler, err := web.NewCustomerHandler(customerService)
+	if err != nil {
+		return fmt.Errorf("create customer handler: %w", err)
+	}
+
 	tenantEngine := gin.New()
 	tenantEngine.Use(gin.Recovery())
 	tenantEngine.Use(web.TenantMiddleware(companies))
@@ -165,6 +180,13 @@ func run() error {
 	api := tenantEngine.Group("/api")
 	if err := authHandler.RegisterRoutes(api, sessionMiddleware); err != nil {
 		return err
+	}
+	officeAPI := api.Group("/office")
+	if err := businessLineHandler.RegisterRoutes(officeAPI, sessionMiddleware); err != nil {
+		return fmt.Errorf("register business line routes: %w", err)
+	}
+	if err := customerHandler.RegisterRoutes(officeAPI, sessionMiddleware, csrfMiddleware); err != nil {
+		return fmt.Errorf("register customer routes: %w", err)
 	}
 
 	router, err := web.NewHostRouter(cfg.Server.PlatformDomain, mainEngine, tenantEngine)

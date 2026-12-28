@@ -45,3 +45,8 @@ RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, cr
 SELECT EXISTS (
     SELECT 1 FROM business_lines WHERE id = $1 AND company_id = $2
 ) AS ok;
+
+-- name: CountCustomersByBusinessLine :one
+SELECT COUNT(*)
+FROM customers
+WHERE company_id = $1 AND business_line_id = $2;

@@ -14,6 +14,7 @@ type Repository interface {
 	Create(ctx context.Context, c *Customer) (*Customer, error)
 	GetByID(ctx context.Context, id, companyID uuid.UUID) (*Customer, error)
 	ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]Customer, error)
+	CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error)
 	UpdateState(ctx context.Context, id, companyID uuid.UUID, currentState, nextState State, updatedAt time.Time) (*Customer, error)
 	CreateBankAccount(ctx context.Context, companyID uuid.UUID, a *BankAccount) (*BankAccount, error)
 	GetBankAccountByID(ctx context.Context, companyID, id, customerID uuid.UUID) (*BankAccount, error)
@@ -65,6 +66,10 @@ func (s *Service) ListByBusinessLine(ctx context.Context, companyID, businessLin
 	}
 
 	return s.repository.ListByBusinessLine(ctx, companyID, businessLineID, limit, offset)
+}
+
+func (s *Service) CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error) {
+	return s.repository.CountByBusinessLine(ctx, companyID, businessLineID)
 }
 
 func (s *Service) TransitionState(ctx context.Context, id, companyID uuid.UUID, next State) (*Customer, error) {

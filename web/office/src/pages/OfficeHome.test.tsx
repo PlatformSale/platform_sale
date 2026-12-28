@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as authApi from '../api/auth';
+import * as businessLinesApi from '../api/businessLines';
 import { ApiError } from '../api/client';
 import { AppRoutes } from '../App';
 import { AuthProvider } from '../auth/AuthProvider';
@@ -15,8 +16,13 @@ vi.mock('../api/auth', () => ({
   logout: vi.fn(),
 }));
 
+vi.mock('../api/businessLines', () => ({
+  listBusinessLines: vi.fn(),
+}));
+
 const mockedGetMe = vi.mocked(authApi.getMe);
 const mockedLogout = vi.mocked(authApi.logout);
+const mockedListBusinessLines = vi.mocked(businessLinesApi.listBusinessLines);
 
 function renderApp(initialEntry: string) {
   return render(
@@ -31,6 +37,9 @@ function renderApp(initialEntry: string) {
 describe('OfficeHome', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedListBusinessLines.mockResolvedValue({
+      business_lines: [{ id: 'bl-1', name: 'Main business', state: 'active' }],
+    });
   });
 
   it('loads the current user and logs out', async () => {
