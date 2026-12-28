@@ -1,0 +1,441 @@
+package postgres_test
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/PlatformSale/platform_sale/internal/company"
+	companypostgres "github.com/PlatformSale/platform_sale/internal/company/postgres"
+	"github.com/PlatformSale/platform_sale/internal/customer"
+	customerpostgres "github.com/PlatformSale/platform_sale/internal/customer/postgres"
+	"github.com/PlatformSale/platform_sale/internal/platform/config"
+	platformpostgres "github.com/PlatformSale/platform_sale/internal/platform/postgres"
+)
+
+func setupRepository(t *testing.T) (*customerpostgres.Repository, *pgxpool.Pool) {
+	t.Helper()
+
+	pool := setupPool(t)
+	return customerpostgres.NewRepository(pool), pool
+}
+
+func setupPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	if os.Getenv("DB_HOST") == "" {
+		t.Skip("DB_HOST is not set; skipping postgres integration test")
+	}
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	ctx := t.Context()
+	baseDSN := cfg.Database.DSN()
+	schema := fmt.Sprintf("customer_test_%d", time.Now().UnixNano())
+
+	adminPool, err := platformpostgres.NewPool(ctx, baseDSN)
+	require.NoError(t, err)
+
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
+	_, err = adminPool.Exec(ctx, "CREATE SCHEMA "+quotedSchema)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		_, _ = adminPool.Exec(context.Background(), "DROP SCHEMA "+quotedSchema+" CASCADE")
+		adminPool.Close()
+	})
+
+	testDSN, err := withSearchPath(baseDSN, schema)
+	require.NoError(t, err)
+	require.NoError(t, platformpostgres.Migrate(testDSN))
+
+	pool, err := platformpostgres.NewPool(ctx, testDSN)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	return pool
+}
+
+func withSearchPath(dsn, schema string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+
+	query := u.Query()
+	query.Set("search_path", schema)
+	u.RawQuery = query.Encode()
+
+	return u.String(), nil
+}
+
+type tenant struct {
+	company      company.Company
+	businessLine company.BusinessLine
+}
+
+func seedTenant(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix string) tenant {
+	t.Helper()
+
+	companies := companypostgres.NewRepository(pool)
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	c, err := companies.Create(ctx, company.Company{
+		Name:      "Acme " + suffix,
+		Domain:    "acme-" + suffix + ".example.com",
+		State:     company.StateInactive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	l, err := companies.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: c.ID,
+		Name:      "Online " + suffix,
+		State:     company.BusinessLineStateActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	return tenant{company: *c, businessLine: *l}
+}
+
+func seedBusinessLine(t *testing.T, ctx context.Context, pool *pgxpool.Pool, companyID uuid.UUID) company.BusinessLine {
+	t.Helper()
+
+	companies := companypostgres.NewRepository(pool)
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	l, err := companies.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: companyID,
+		Name:      "Another " + companyID.String(),
+		State:     company.BusinessLineStateActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	return *l
+}
+
+func companyCustomerInput(companyID, businessLineID uuid.UUID, email, taxID string) customer.CreateCompanyInput {
+	return customer.CreateCompanyInput{
+		CompanyID:          companyID,
+		BusinessLineID:     businessLineID,
+		Name:               "Acme",
+		Email:              email,
+		TaxID:              taxID,
+		LegalName:          "Acme Ltd",
+		LegalNameShort:     "Acme",
+		RegistrationNumber: "1234567890",
+		CountryCode:        "RU",
+	}
+}
+
+func mustCompanyCustomer(t *testing.T, tn tenant, email, taxID string, now time.Time) *customer.Customer {
+	t.Helper()
+
+	c, err := customer.NewCompanyCustomer(companyCustomerInput(tn.company.ID, tn.businessLine.ID, email, taxID), now)
+	require.NoError(t, err)
+	return c
+}
+
+func companyCustomerInLine(t *testing.T, companyID, businessLineID uuid.UUID, email, taxID string, now time.Time) *customer.Customer {
+	t.Helper()
+
+	c, err := customer.NewCompanyCustomer(companyCustomerInput(companyID, businessLineID, email, taxID), now)
+	require.NoError(t, err)
+	return c
+}
+
+func createCompanyCustomer(t *testing.T, ctx context.Context, repository *customerpostgres.Repository, tn tenant, email, taxID string) *customer.Customer {
+	t.Helper()
+
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	c, err := repository.Create(ctx, mustCompanyCustomer(t, tn, email, taxID, now))
+	require.NoError(t, err)
+	return c
+}
+
+func TestRepositoryCreateAndFetchCompanyCustomer(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
+
+	created, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "buyer@example.com", "7701234567", now))
+	require.NoError(t, err)
+
+	assert.NotEqual(t, uuid.Nil, created.ID)
+	assert.Equal(t, tn.company.ID, created.CompanyID)
+	assert.Equal(t, tn.businessLine.ID, created.BusinessLineID)
+	assert.Equal(t, customer.KindCompany, created.Kind)
+	assert.Equal(t, "Acme", created.Name)
+	assert.Equal(t, "buyer@example.com", created.Email)
+	assert.Equal(t, "7701234567", created.TaxID)
+	assert.Equal(t, customer.StateActive, created.State)
+	assert.True(t, now.Equal(created.CreatedAt))
+	assert.True(t, now.Equal(created.UpdatedAt))
+	require.NotNil(t, created.Company)
+	assert.Equal(t, "Acme Ltd", created.Company.LegalName)
+	assert.Equal(t, "RU", created.Company.CountryCode)
+
+	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	require.NoError(t, err)
+	assert.Equal(t, created.ID, found.ID)
+	assert.Equal(t, customer.KindCompany, found.Kind)
+	require.NotNil(t, found.Company)
+	assert.Equal(t, "Acme Ltd", found.Company.LegalName)
+	assert.Equal(t, "1234567890", found.Company.RegistrationNumber)
+}
+
+func TestRepositoryCreateAndFetchIndividualCustomer(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	birthDate := time.Date(1990, 5, 1, 0, 0, 0, 0, time.UTC)
+
+	c, err := customer.NewIndividualCustomer(customer.CreateIndividualInput{
+		CompanyID:      tn.company.ID,
+		BusinessLineID: tn.businessLine.ID,
+		Email:          "person@example.com",
+		FirstName:      "Ivan",
+		LastName:       "Petrov",
+		MiddleName:     "Ivanovich",
+		BirthDate:      birthDate,
+	}, now)
+	require.NoError(t, err)
+
+	created, err := repository.Create(ctx, c)
+	require.NoError(t, err)
+
+	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	require.NoError(t, err)
+	assert.Equal(t, customer.KindIndividual, found.Kind)
+	require.NotNil(t, found.Individual)
+	assert.Equal(t, "Ivan", found.Individual.FirstName)
+	assert.Equal(t, "Petrov", found.Individual.LastName)
+	assert.Equal(t, "Ivanovich", found.Individual.MiddleName)
+	assert.Equal(t, birthDate, found.Individual.BirthDate)
+	assert.Nil(t, found.Company)
+}
+
+func TestRepositoryGetByIDScopedByCompany(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+
+	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	_, err := repository.GetByID(ctx, created.ID, uuid.New())
+	require.ErrorIs(t, err, customer.ErrNotFound)
+}
+
+func TestRepositoryCreateRejectsForeignBusinessLine(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	other := seedTenant(t, ctx, pool, "two")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	c, err := customer.NewCompanyCustomer(customer.CreateCompanyInput{
+		CompanyID:      tn.company.ID,
+		BusinessLineID: other.businessLine.ID,
+		Name:           "Acme",
+		LegalName:      "Acme Ltd",
+	}, now)
+	require.NoError(t, err)
+
+	_, err = repository.Create(ctx, c)
+	require.ErrorIs(t, err, customer.ErrInvalidBusinessLineID)
+}
+
+func TestRepositoryCreateRejectsDuplicateEmail(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+
+	createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "7700000001")
+
+	duplicate, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "BUYER@example.com", "7700000002", time.Now().UTC()))
+	require.ErrorIs(t, err, customer.ErrEmailTaken)
+	assert.Nil(t, duplicate)
+}
+
+func TestRepositoryAllowsSameEmailAcrossBusinessLines(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	otherLine := seedBusinessLine(t, ctx, pool, tn.company.ID)
+
+	createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "7700000001")
+
+	other, err := repository.Create(ctx, companyCustomerInLine(t, tn.company.ID, otherLine.ID, "buyer@example.com", "7700000002", time.Now().UTC()))
+	require.NoError(t, err)
+	assert.Equal(t, otherLine.ID, other.BusinessLineID)
+}
+
+func TestRepositoryCreateRejectsDuplicateTaxID(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+
+	createCompanyCustomer(t, ctx, repository, tn, "a@example.com", "7701234567")
+
+	duplicate, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "b@example.com", "7701234567", time.Now().UTC()))
+	require.ErrorIs(t, err, customer.ErrTaxIDTaken)
+	assert.Nil(t, duplicate)
+}
+
+func TestRepositoryListByBusinessLine(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	otherLine := seedBusinessLine(t, ctx, pool, tn.company.ID)
+
+	older := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	first, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "first@example.com", "7700000001", older))
+	require.NoError(t, err)
+	second, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "second@example.com", "7700000002", newer))
+	require.NoError(t, err)
+
+	other, err := repository.Create(ctx, companyCustomerInLine(t, tn.company.ID, otherLine.ID, "other@example.com", "7700000003", newer))
+	require.NoError(t, err)
+
+	list, err := repository.ListByBusinessLine(ctx, tn.company.ID, tn.businessLine.ID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	assert.Equal(t, second.ID, list[0].ID)
+	assert.Equal(t, first.ID, list[1].ID)
+
+	page, err := repository.ListByBusinessLine(ctx, tn.company.ID, tn.businessLine.ID, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	assert.Equal(t, first.ID, page[0].ID)
+
+	otherList, err := repository.ListByBusinessLine(ctx, tn.company.ID, otherLine.ID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, otherList, 1)
+	assert.Equal(t, other.ID, otherList[0].ID)
+}
+
+func TestRepositoryUpdateState(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	updatedAt := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+
+	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	archived, err := repository.UpdateState(ctx, created.ID, tn.company.ID, customer.StateActive, customer.StateArchived, updatedAt)
+	require.NoError(t, err)
+	assert.Equal(t, customer.StateArchived, archived.State)
+	assert.True(t, updatedAt.Equal(archived.UpdatedAt))
+
+	stale, err := repository.UpdateState(ctx, created.ID, tn.company.ID, customer.StateActive, customer.StateArchived, updatedAt)
+	require.ErrorIs(t, err, customer.ErrStateConflict)
+	assert.Nil(t, stale)
+
+	_, err = repository.UpdateState(ctx, created.ID, uuid.New(), customer.StateArchived, customer.StateActive, updatedAt)
+	require.ErrorIs(t, err, customer.ErrNotFound)
+}
+
+func TestRepositoryBankAccountLifecycle(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	customerCreated := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	account, err := customer.NewBankAccount(customerCreated.ID, customer.CreateBankAccountInput{
+		Label:                "Main",
+		BankName:             "Sberbank",
+		BankIdentifier:       "044525225",
+		AccountNumber:        "40817810000000000000",
+		CorrespondentAccount: "30101810400000000225",
+		CurrencyCode:         "RUB",
+	}, now)
+	require.NoError(t, err)
+
+	created, err := repository.CreateBankAccount(ctx, tn.company.ID, account)
+	require.NoError(t, err)
+	assert.NotEqual(t, uuid.Nil, created.ID)
+	assert.Equal(t, customer.BankAccountStateActive, created.State)
+	assert.True(t, now.Equal(created.ValidFrom))
+
+	found, err := repository.GetBankAccountByID(ctx, tn.company.ID, created.ID, customerCreated.ID)
+	require.NoError(t, err)
+	assert.Equal(t, created.ID, found.ID)
+	assert.Equal(t, "Sberbank", found.BankName)
+
+	accounts, err := repository.ListBankAccounts(ctx, tn.company.ID, customerCreated.ID)
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+
+	closedAt := now.Add(24 * time.Hour)
+	closed, err := repository.CloseBankAccount(ctx, tn.company.ID, created.ID, customerCreated.ID, closedAt)
+	require.NoError(t, err)
+	assert.Equal(t, customer.BankAccountStateClosed, closed.State)
+	assert.True(t, closedAt.Equal(closed.ValidTo))
+
+	stale, err := repository.CloseBankAccount(ctx, tn.company.ID, created.ID, customerCreated.ID, closedAt)
+	require.ErrorIs(t, err, customer.ErrBankAccountStateConflict)
+	assert.Nil(t, stale)
+
+	_, err = repository.CloseBankAccount(ctx, tn.company.ID, created.ID, uuid.New(), closedAt)
+	require.ErrorIs(t, err, customer.ErrBankAccountNotFound)
+
+	_, err = repository.GetBankAccountByID(ctx, tn.company.ID, uuid.New(), customerCreated.ID)
+	require.ErrorIs(t, err, customer.ErrBankAccountNotFound)
+}
+
+func TestRepositoryBankAccountsScopedByCompany(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	other := seedTenant(t, ctx, pool, "two")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	customerCreated := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	account, err := customer.NewBankAccount(customerCreated.ID, customer.CreateBankAccountInput{
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+	}, now)
+	require.NoError(t, err)
+
+	_, err = repository.CreateBankAccount(ctx, other.company.ID, account)
+	require.ErrorIs(t, err, customer.ErrNotFound)
+
+	created, err := repository.CreateBankAccount(ctx, tn.company.ID, account)
+	require.NoError(t, err)
+
+	_, err = repository.GetBankAccountByID(ctx, other.company.ID, created.ID, customerCreated.ID)
+	require.ErrorIs(t, err, customer.ErrBankAccountNotFound)
+
+	accounts, err := repository.ListBankAccounts(ctx, other.company.ID, customerCreated.ID)
+	require.NoError(t, err)
+	assert.Empty(t, accounts)
+
+	_, err = repository.CloseBankAccount(ctx, other.company.ID, created.ID, customerCreated.ID, now.Add(time.Hour))
+	require.ErrorIs(t, err, customer.ErrBankAccountNotFound)
+
+	found, err := repository.GetBankAccountByID(ctx, tn.company.ID, created.ID, customerCreated.ID)
+	require.NoError(t, err)
+	assert.Equal(t, customer.BankAccountStateActive, found.State)
+}
