@@ -132,6 +132,61 @@ func TestRepositoryCreateAndFetch(t *testing.T) {
 	assert.Equal(t, created.ID, foundByEmail.ID)
 }
 
+func TestRepositoryListByCompanyAndIDs(t *testing.T) {
+	repos := setupRepositories(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	acme := createCompany(t, repos.companies, "Acme", "acme.example.com")
+	other := createCompany(t, repos.companies, "Other", "other.example.com")
+
+	first, err := repos.users.Create(ctx, user.User{
+		CompanyID: acme.ID,
+		State:     user.StateActive,
+		Email:     "first@acme.example.com",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	second, err := repos.users.Create(ctx, user.User{
+		CompanyID: acme.ID,
+		State:     user.StateActive,
+		Email:     "second@acme.example.com",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	foreign, err := repos.users.Create(ctx, user.User{
+		CompanyID: other.ID,
+		State:     user.StateActive,
+		Email:     "foreign@other.example.com",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	found, err := repos.users.ListByCompanyAndIDs(ctx, acme.ID, []uuid.UUID{first.ID, foreign.ID, uuid.New()})
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	assert.Equal(t, first.ID, found[0].ID)
+	assert.Equal(t, "first@acme.example.com", found[0].Email)
+
+	found, err = repos.users.ListByCompanyAndIDs(ctx, acme.ID, []uuid.UUID{first.ID, second.ID})
+	require.NoError(t, err)
+	require.Len(t, found, 2)
+	assert.ElementsMatch(t, []uuid.UUID{first.ID, second.ID}, []uuid.UUID{found[0].ID, found[1].ID})
+
+	found, err = repos.users.ListByCompanyAndIDs(ctx, other.ID, []uuid.UUID{first.ID})
+	require.NoError(t, err)
+	assert.Empty(t, found)
+
+	found, err = repos.users.ListByCompanyAndIDs(ctx, acme.ID, nil)
+	require.NoError(t, err)
+	assert.Empty(t, found)
+}
+
 func TestRepositoryCreateDuplicateEmail(t *testing.T) {
 	repos := setupRepositories(t)
 	ctx := context.Background()

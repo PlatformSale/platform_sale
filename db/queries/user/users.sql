@@ -8,6 +8,13 @@ SELECT id, company_id, email, state, created_at, updated_at
 FROM users
 WHERE id = $1;
 
+-- name: ListUsersByCompanyAndIDs :many
+SELECT id, company_id, email, state, created_at, updated_at
+FROM users
+WHERE company_id = $1
+  AND id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY id;
+
 -- name: GetUserByCompanyAndEmail :one
 SELECT id, company_id, email, state, created_at, updated_at
 FROM users

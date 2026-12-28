@@ -133,6 +133,46 @@ func (q *Queries) ListUsersByCompany(ctx context.Context, arg ListUsersByCompany
 	return items, nil
 }
 
+const listUsersByCompanyAndIDs = `-- name: ListUsersByCompanyAndIDs :many
+SELECT id, company_id, email, state, created_at, updated_at
+FROM users
+WHERE company_id = $1
+  AND id = ANY($2::uuid[])
+ORDER BY id
+`
+
+type ListUsersByCompanyAndIDsParams struct {
+	CompanyID uuid.UUID
+	Ids       []uuid.UUID
+}
+
+func (q *Queries) ListUsersByCompanyAndIDs(ctx context.Context, arg ListUsersByCompanyAndIDsParams) ([]User, error) {
+	rows, err := q.db.Query(ctx, listUsersByCompanyAndIDs, arg.CompanyID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []User{}
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.Email,
+			&i.State,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateUserState = `-- name: UpdateUserState :one
 UPDATE users
 SET state = $1, updated_at = $2

@@ -18,6 +18,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/PlatformSale/platform_sale/internal/audit"
+	auditpostgres "github.com/PlatformSale/platform_sale/internal/audit/postgres"
 	"github.com/PlatformSale/platform_sale/internal/auth"
 	"github.com/PlatformSale/platform_sale/internal/company"
 	companypostgres "github.com/PlatformSale/platform_sale/internal/company/postgres"
@@ -164,6 +166,20 @@ func run() error {
 		return fmt.Errorf("create customer handler: %w", err)
 	}
 
+	auditRepository := auditpostgres.NewRepository(pool)
+	auditLabels, err := audit.NewLabelResolver(users)
+	if err != nil {
+		return fmt.Errorf("create audit label resolver: %w", err)
+	}
+	auditService, err := audit.NewService(auditRepository, auditLabels)
+	if err != nil {
+		return fmt.Errorf("create audit service: %w", err)
+	}
+	auditHandler, err := web.NewAuditHandler(auditService)
+	if err != nil {
+		return fmt.Errorf("create audit handler: %w", err)
+	}
+
 	tenantEngine := gin.New()
 	tenantEngine.Use(gin.Recovery())
 	tenantEngine.Use(web.TenantMiddleware(companies))
@@ -187,6 +203,9 @@ func run() error {
 	}
 	if err := customerHandler.RegisterRoutes(officeAPI, sessionMiddleware, csrfMiddleware); err != nil {
 		return fmt.Errorf("register customer routes: %w", err)
+	}
+	if err := auditHandler.RegisterRoutes(officeAPI, sessionMiddleware); err != nil {
+		return fmt.Errorf("register audit routes: %w", err)
 	}
 
 	router, err := web.NewHostRouter(cfg.Server.PlatformDomain, mainEngine, tenantEngine)
