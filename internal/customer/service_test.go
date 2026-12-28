@@ -22,6 +22,8 @@ type fakeRepository struct {
 	lastGetCompanyID  uuid.UUID
 	list              []customer.Customer
 	listErr           error
+	count             int64
+	countErr          error
 	updated           *customer.Customer
 	updateErr         error
 	lastUpdateID      uuid.UUID
@@ -67,6 +69,14 @@ func (f *fakeRepository) ListByBusinessLine(_ context.Context, _, _ uuid.UUID, _
 	}
 
 	return f.list, nil
+}
+
+func (f *fakeRepository) CountByBusinessLine(_ context.Context, _, _ uuid.UUID) (int64, error) {
+	if f.countErr != nil {
+		return 0, f.countErr
+	}
+
+	return f.count, nil
 }
 
 func (f *fakeRepository) UpdateState(_ context.Context, id, companyID uuid.UUID, currentState, nextState customer.State, updatedAt time.Time) (*customer.Customer, error) {
@@ -218,6 +228,27 @@ func TestServiceListByBusinessLine(t *testing.T) {
 	customers, err := service.ListByBusinessLine(context.Background(), uuid.New(), uuid.New(), 10, 0)
 	require.NoError(t, err)
 	assert.Equal(t, expected, customers)
+}
+
+func TestServiceCountByBusinessLine(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeRepository{count: 42}
+	service := customer.NewService(repository, nil)
+
+	count, err := service.CountByBusinessLine(context.Background(), uuid.New(), uuid.New())
+	require.NoError(t, err)
+	assert.Equal(t, int64(42), count)
+}
+
+func TestServiceCountByBusinessLinePropagatesError(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeRepository{countErr: customer.ErrNotFound}
+	service := customer.NewService(repository, nil)
+
+	_, err := service.CountByBusinessLine(context.Background(), uuid.New(), uuid.New())
+	require.ErrorIs(t, err, customer.ErrNotFound)
 }
 
 func TestServiceListByBusinessLineRejectsInvalidPagination(t *testing.T) {

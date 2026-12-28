@@ -31,6 +31,24 @@ func (q *Queries) BusinessLineBelongsToCompany(ctx context.Context, arg Business
 	return ok, err
 }
 
+const countCustomersByBusinessLine = `-- name: CountCustomersByBusinessLine :one
+SELECT COUNT(*)
+FROM customers
+WHERE company_id = $1 AND business_line_id = $2
+`
+
+type CountCustomersByBusinessLineParams struct {
+	CompanyID      uuid.UUID
+	BusinessLineID uuid.UUID
+}
+
+func (q *Queries) CountCustomersByBusinessLine(ctx context.Context, arg CountCustomersByBusinessLineParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countCustomersByBusinessLine, arg.CompanyID, arg.BusinessLineID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createCompanyDetails = `-- name: CreateCompanyDetails :one
 INSERT INTO customer_company_details (id, legal_name, legal_name_short, registration_number, country_code)
 VALUES ($1, $2, $3, $4, $5)

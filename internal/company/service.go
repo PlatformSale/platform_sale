@@ -15,6 +15,7 @@ type Repository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*Company, error)
 	GetByDomain(ctx context.Context, domain string) (*Company, error)
 	List(ctx context.Context, limit, offset int) ([]Company, error)
+	ListBusinessLinesByCompany(ctx context.Context, companyID uuid.UUID) ([]BusinessLine, error)
 	UpdateState(ctx context.Context, id uuid.UUID, currentState, nextState State, updatedAt time.Time) (*Company, error)
 }
 
@@ -67,6 +68,10 @@ func (s *Service) List(ctx context.Context, limit, offset int) ([]Company, error
 	}
 
 	return s.repository.List(ctx, limit, offset)
+}
+
+func (s *Service) ListBusinessLines(ctx context.Context, companyID uuid.UUID) ([]BusinessLine, error) {
+	return s.repository.ListBusinessLinesByCompany(ctx, companyID)
 }
 
 func (s *Service) TransitionState(ctx context.Context, id uuid.UUID, next State) (*Company, error) {

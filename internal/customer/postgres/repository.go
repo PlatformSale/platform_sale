@@ -169,6 +169,18 @@ func (r *Repository) ListByBusinessLine(ctx context.Context, companyID, business
 	return customers, nil
 }
 
+func (r *Repository) CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error) {
+	count, err := r.queries().CountCustomersByBusinessLine(ctx, CountCustomersByBusinessLineParams{
+		CompanyID:      companyID,
+		BusinessLineID: businessLineID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count customers by business line: %w", err)
+	}
+
+	return count, nil
+}
+
 func (r *Repository) UpdateState(ctx context.Context, id, companyID uuid.UUID, currentState, nextState customer.State, updatedAt time.Time) (*customer.Customer, error) {
 	row, err := r.queries().UpdateCustomerState(ctx, UpdateCustomerStateParams{
 		State:     string(nextState),

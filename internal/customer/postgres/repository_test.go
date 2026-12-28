@@ -332,6 +332,36 @@ func TestRepositoryListByBusinessLine(t *testing.T) {
 	assert.Equal(t, other.ID, otherList[0].ID)
 }
 
+func TestRepositoryCountByBusinessLine(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	otherLine := seedBusinessLine(t, ctx, pool, tn.company.ID)
+	other := seedTenant(t, ctx, pool, "two")
+
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	_, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "first@example.com", "7700000001", now))
+	require.NoError(t, err)
+	_, err = repository.Create(ctx, mustCompanyCustomer(t, tn, "second@example.com", "7700000002", now))
+	require.NoError(t, err)
+	_, err = repository.Create(ctx, companyCustomerInLine(t, tn.company.ID, otherLine.ID, "other@example.com", "7700000003", now))
+	require.NoError(t, err)
+	_, err = repository.Create(ctx, mustCompanyCustomer(t, other, "foreign@example.com", "7700000004", now))
+	require.NoError(t, err)
+
+	count, err := repository.CountByBusinessLine(ctx, tn.company.ID, tn.businessLine.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), count)
+
+	count, err = repository.CountByBusinessLine(ctx, tn.company.ID, otherLine.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), count)
+
+	count, err = repository.CountByBusinessLine(ctx, other.company.ID, tn.businessLine.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), count)
+}
+
 func TestRepositoryUpdateState(t *testing.T) {
 	repository, pool := setupRepository(t)
 	ctx := t.Context()

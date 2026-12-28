@@ -14,21 +14,24 @@ import (
 )
 
 type fakeRepository struct {
-	created      *company.Company
-	createErr    error
-	byID         *company.Company
-	byIDErr      error
-	byDomain     *company.Company
-	domainErr    error
-	lastDomain   string
-	list         []company.Company
-	listErr      error
-	updated      *company.Company
-	updateErr    error
-	lastUpdateID uuid.UUID
-	lastFrom     company.State
-	lastTo       company.State
-	lastUpdated  time.Time
+	created              *company.Company
+	createErr            error
+	byID                 *company.Company
+	byIDErr              error
+	byDomain             *company.Company
+	domainErr            error
+	lastDomain           string
+	list                 []company.Company
+	listErr              error
+	businessLines        []company.BusinessLine
+	businessLinesErr     error
+	lastBusinessLinesCID uuid.UUID
+	updated              *company.Company
+	updateErr            error
+	lastUpdateID         uuid.UUID
+	lastFrom             company.State
+	lastTo               company.State
+	lastUpdated          time.Time
 }
 
 func (f *fakeRepository) Create(_ context.Context, c company.Company) (*company.Company, error) {
@@ -64,6 +67,15 @@ func (f *fakeRepository) List(_ context.Context, _, _ int) ([]company.Company, e
 	}
 
 	return f.list, nil
+}
+
+func (f *fakeRepository) ListBusinessLinesByCompany(_ context.Context, companyID uuid.UUID) ([]company.BusinessLine, error) {
+	f.lastBusinessLinesCID = companyID
+	if f.businessLinesErr != nil {
+		return nil, f.businessLinesErr
+	}
+
+	return f.businessLines, nil
 }
 
 func (f *fakeRepository) UpdateState(_ context.Context, id uuid.UUID, currentState, nextState company.State, updatedAt time.Time) (*company.Company, error) {
@@ -161,6 +173,20 @@ func TestServiceList(t *testing.T) {
 	companies, err := service.List(context.Background(), 10, 0)
 	require.NoError(t, err)
 	assert.Equal(t, expected, companies)
+}
+
+func TestServiceListBusinessLines(t *testing.T) {
+	t.Parallel()
+
+	companyID := uuid.New()
+	expected := []company.BusinessLine{{ID: uuid.New(), CompanyID: companyID, Name: "Main", State: company.BusinessLineStateArchived}}
+	repository := &fakeRepository{businessLines: expected}
+	service := company.NewService(repository, nil)
+
+	lines, err := service.ListBusinessLines(context.Background(), companyID)
+	require.NoError(t, err)
+	assert.Equal(t, expected, lines)
+	assert.Equal(t, companyID, repository.lastBusinessLinesCID)
 }
 
 func TestServiceTransitionState(t *testing.T) {
