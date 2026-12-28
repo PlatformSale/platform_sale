@@ -20,6 +20,7 @@ import (
 	"github.com/PlatformSale/platform_sale/internal/company"
 	companypostgres "github.com/PlatformSale/platform_sale/internal/company/postgres"
 	"github.com/PlatformSale/platform_sale/internal/platform/config"
+	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
 	platformpostgres "github.com/PlatformSale/platform_sale/internal/platform/postgres"
 	"github.com/PlatformSale/platform_sale/internal/platform/securetoken"
 	"github.com/PlatformSale/platform_sale/internal/registration"
@@ -180,10 +181,14 @@ func TestServiceRegisterAndConfirm(t *testing.T) {
 	})
 	transactor := registrationpostgres.NewTransactor(env.pool, riverClient)
 
+	translations, err := i18n.New()
+	require.NoError(t, err)
+
 	service, err := registration.NewService(transactor, tokens, registration.Config{
-		BaseDomain: "main-domain.com",
-		BaseURL:    "https://main-domain.com",
-		Now:        clock,
+		BaseDomain:   "main-domain.com",
+		BaseURL:      "https://main-domain.com",
+		Now:          clock,
+		Translations: translations,
 	})
 	require.NoError(t, err)
 
@@ -198,6 +203,12 @@ func TestServiceRegisterAndConfirm(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, company.StatePending, companyRecord.State)
 	assert.Equal(t, "acme.main-domain.com", companyRecord.Domain)
+
+	defaultLine, err := env.companies.GetDefaultBusinessLine(ctx, result.Company.ID)
+	require.NoError(t, err)
+	assert.Equal(t, result.Company.ID, defaultLine.CompanyID)
+	assert.Equal(t, "Main business", defaultLine.Name)
+	assert.Equal(t, company.BusinessLineStateActive, defaultLine.State)
 
 	userRecord, err := env.users.GetByID(ctx, result.User.ID)
 	require.NoError(t, err)

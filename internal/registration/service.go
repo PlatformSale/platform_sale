@@ -12,6 +12,7 @@ import (
 
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/platform/hostname"
+	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
 	"github.com/PlatformSale/platform_sale/internal/platform/securetoken"
 	"github.com/PlatformSale/platform_sale/internal/user"
 )
@@ -33,6 +34,10 @@ type UserRepository interface {
 	UpdateState(ctx context.Context, id uuid.UUID, currentState, nextState user.State, updatedAt time.Time) (*user.User, error)
 }
 
+type BusinessLineRepository interface {
+	CreateBusinessLine(ctx context.Context, l company.BusinessLine) (*company.BusinessLine, error)
+}
+
 type ConfirmationJob struct {
 	CompanyID   uuid.UUID
 	UserID      uuid.UUID
@@ -46,9 +51,10 @@ type JobEnqueuer interface {
 }
 
 type Repositories struct {
-	Companies CompanyRepository
-	Users     UserRepository
-	Jobs      JobEnqueuer
+	Companies     CompanyRepository
+	Users         UserRepository
+	BusinessLines BusinessLineRepository
+	Jobs          JobEnqueuer
 }
 
 type Transactor interface {
@@ -60,19 +66,21 @@ type EmailSender interface {
 }
 
 type Config struct {
-	BaseDomain string
-	BaseURL    string
-	ConfirmTTL time.Duration
-	Now        func() time.Time
+	BaseDomain   string
+	BaseURL      string
+	ConfirmTTL   time.Duration
+	Now          func() time.Time
+	Translations *i18n.Bundle
 }
 
 type Service struct {
-	transactor Transactor
-	tokens     *securetoken.Codec
-	baseDomain string
-	baseURL    string
-	now        func() time.Time
-	confirmTTL time.Duration
+	transactor   Transactor
+	tokens       *securetoken.Codec
+	translations *i18n.Bundle
+	baseDomain   string
+	baseURL      string
+	now          func() time.Time
+	confirmTTL   time.Duration
 }
 
 func NewService(transactor Transactor, tokens *securetoken.Codec, cfg Config) (*Service, error) {
@@ -81,6 +89,9 @@ func NewService(transactor Transactor, tokens *securetoken.Codec, cfg Config) (*
 	}
 	if tokens == nil {
 		return nil, fmt.Errorf("%w: token codec is required", ErrInvalidConfig)
+	}
+	if cfg.Translations == nil {
+		return nil, fmt.Errorf("%w: translations are required", ErrInvalidConfig)
 	}
 
 	baseDomain, err := hostname.Normalize(cfg.BaseDomain)
@@ -107,12 +118,13 @@ func NewService(transactor Transactor, tokens *securetoken.Codec, cfg Config) (*
 	}
 
 	return &Service{
-		transactor: transactor,
-		tokens:     tokens,
-		baseDomain: baseDomain,
-		baseURL:    baseURL,
-		now:        now,
-		confirmTTL: confirmTTL,
+		transactor:   transactor,
+		tokens:       tokens,
+		translations: cfg.Translations,
+		baseDomain:   baseDomain,
+		baseURL:      baseURL,
+		now:          now,
+		confirmTTL:   confirmTTL,
 	}, nil
 }
 
@@ -152,6 +164,9 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (*RegisterR
 		if repos.Jobs == nil {
 			return fmt.Errorf("%w: job enqueuer is required", ErrInvalidConfig)
 		}
+		if repos.BusinessLines == nil {
+			return fmt.Errorf("%w: business line repository is required", ErrInvalidConfig)
+		}
 
 		created, createErr := repos.Companies.Create(ctx, *c)
 		if createErr != nil {
@@ -165,6 +180,15 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (*RegisterR
 		createdUserRecord, userErr := repos.Users.Create(ctx, *u)
 		if userErr != nil {
 			return userErr
+		}
+
+		defaultName := s.translations.DefaultLocalizer().T("business_line.default.main")
+		line, lineErr := company.NewBusinessLine(created.ID, defaultName, now)
+		if lineErr != nil {
+			return lineErr
+		}
+		if _, lineErr := repos.BusinessLines.CreateBusinessLine(ctx, *line); lineErr != nil {
+			return lineErr
 		}
 
 		token, signErr := s.tokens.Sign(securetoken.Claims{

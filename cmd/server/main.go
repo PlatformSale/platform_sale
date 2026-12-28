@@ -101,17 +101,18 @@ func run() error {
 	}
 
 	transactor := registrationpostgres.NewTransactor(pool, riverClient)
-	registrations, err := registration.NewService(transactor, tokens, registration.Config{
-		BaseDomain: cfg.Server.PlatformDomain,
-		BaseURL:    cfg.Server.PublicBaseURL(),
-	})
-	if err != nil {
-		return fmt.Errorf("create registration service: %w", err)
-	}
-
 	translations, err := i18n.New()
 	if err != nil {
 		return fmt.Errorf("load translations: %w", err)
+	}
+
+	registrations, err := registration.NewService(transactor, tokens, registration.Config{
+		BaseDomain:   cfg.Server.PlatformDomain,
+		BaseURL:      cfg.Server.PublicBaseURL(),
+		Translations: translations,
+	})
+	if err != nil {
+		return fmt.Errorf("create registration service: %w", err)
 	}
 
 	webHandler, err := web.New(registrations, csrfCodec, translations, cfg.Server.CookieSecure)
