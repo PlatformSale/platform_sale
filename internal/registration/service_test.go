@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
 	"github.com/PlatformSale/platform_sale/internal/platform/securetoken"
@@ -187,11 +188,32 @@ func (f *fakeJobEnqueuer) EnqueueConfirmation(_ context.Context, job registratio
 	return nil
 }
 
+type fakeAuditRepository struct {
+	entries     []audit.Entry
+	createErr   error
+	createCalls int
+}
+
+func (f *fakeAuditRepository) Create(_ context.Context, e *audit.Entry) (*audit.Entry, error) {
+	f.createCalls++
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	if e == nil {
+		return nil, errors.New("audit entry is required")
+	}
+
+	copied := *e
+	f.entries = append(f.entries, copied)
+	return &copied, nil
+}
+
 type fakeTransactor struct {
 	companies     *fakeCompanyRepository
 	users         *fakeUserRepository
 	businessLines *fakeBusinessLineRepository
 	jobs          *fakeJobEnqueuer
+	audit         *fakeAuditRepository
 	calls         int
 	err           error
 }
@@ -209,6 +231,9 @@ func (f *fakeTransactor) WithinTx(ctx context.Context, fn func(repos registratio
 	}
 	if f.businessLines != nil {
 		repos.BusinessLines = f.businessLines
+	}
+	if f.audit != nil {
+		repos.Audit = f.audit
 	}
 
 	return fn(repos)
@@ -228,6 +253,7 @@ func newTestService(t *testing.T, clock *testClock) (*registration.Service, *fak
 		users:         newFakeUserRepository(),
 		businessLines: newFakeBusinessLineRepository(),
 		jobs:          &fakeJobEnqueuer{},
+		audit:         &fakeAuditRepository{},
 	}
 
 	service, err := registration.NewService(transactor, tokens, registration.Config{
@@ -254,6 +280,7 @@ func TestNewServiceRejectsInvalidConfig(t *testing.T) {
 		users:         newFakeUserRepository(),
 		businessLines: newFakeBusinessLineRepository(),
 		jobs:          &fakeJobEnqueuer{},
+		audit:         &fakeAuditRepository{},
 	}
 
 	_, err = registration.NewService(nil, tokens, registration.Config{BaseDomain: "main-domain.com", Translations: translations})
@@ -341,6 +368,43 @@ func TestServiceRegister(t *testing.T) {
 	assert.Equal(t, result.Company.ID, claims.CompanyID)
 	assert.Equal(t, result.User.ID, claims.UserID)
 	assert.Equal(t, clock.now.Add(registration.DefaultConfirmTokenTTL), claims.ExpiresAt)
+
+	require.Len(t, transactor.audit.entries, 3)
+	assert.Equal(t, 3, transactor.audit.createCalls)
+	actor := audit.UserActor(result.User.ID)
+
+	companyEntry := transactor.audit.entries[0]
+	assert.Equal(t, result.Company.ID, companyEntry.CompanyID)
+	assert.Equal(t, actor, companyEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, companyEntry.RootEntityType)
+	assert.Equal(t, result.Company.ID, companyEntry.RootEntityID)
+	assert.Equal(t, audit.EntityTypeCompany, companyEntry.EntityType)
+	assert.Equal(t, result.Company.ID, companyEntry.EntityID)
+	assert.Equal(t, audit.ActionCompanyCreated, companyEntry.Action)
+	assert.Equal(t, clock.now, companyEntry.CreatedAt)
+	assert.JSONEq(t, `{"name":[null,"Acme Ltd"],"domain":[null,"acme.main-domain.com"],"state":[null,"pending"]}`, string(companyEntry.Changes))
+
+	userEntry := transactor.audit.entries[1]
+	assert.Equal(t, result.Company.ID, userEntry.CompanyID)
+	assert.Equal(t, actor, userEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, userEntry.RootEntityType)
+	assert.Equal(t, result.Company.ID, userEntry.RootEntityID)
+	assert.Equal(t, audit.EntityTypeUser, userEntry.EntityType)
+	assert.Equal(t, result.User.ID, userEntry.EntityID)
+	assert.Equal(t, audit.ActionUserCreated, userEntry.Action)
+	assert.Equal(t, clock.now, userEntry.CreatedAt)
+	assert.JSONEq(t, `{"email":[null,"owner@example.com"],"state":[null,"pending"]}`, string(userEntry.Changes))
+
+	lineEntry := transactor.audit.entries[2]
+	assert.Equal(t, result.Company.ID, lineEntry.CompanyID)
+	assert.Equal(t, actor, lineEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, lineEntry.RootEntityType)
+	assert.Equal(t, result.Company.ID, lineEntry.RootEntityID)
+	assert.Equal(t, audit.EntityTypeBusinessLine, lineEntry.EntityType)
+	assert.Equal(t, line.ID, lineEntry.EntityID)
+	assert.Equal(t, audit.ActionBusinessLineCreated, lineEntry.Action)
+	assert.Equal(t, clock.now, lineEntry.CreatedAt)
+	assert.JSONEq(t, `{"name":[null,"Main business"],"state":[null,"active"]}`, string(lineEntry.Changes))
 }
 
 func TestServiceRegisterValidationErrors(t *testing.T) {
@@ -465,6 +529,49 @@ func TestServiceRegisterEnqueueError(t *testing.T) {
 	assert.Equal(t, 1, transactor.companies.createCalls)
 	assert.Equal(t, 1, transactor.users.createCalls)
 	assert.Equal(t, 1, transactor.businessLines.createCalls)
+	assert.Equal(t, 0, transactor.audit.createCalls)
+	assert.Empty(t, transactor.audit.entries)
+	assert.Empty(t, transactor.jobs.jobs)
+}
+
+func TestServiceRegisterAuditError(t *testing.T) {
+	t.Parallel()
+
+	clock := &testClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
+	service, transactor, _ := newTestService(t, clock)
+	auditErr := errors.New("audit unavailable")
+	transactor.audit.createErr = auditErr
+
+	result, err := service.Register(context.Background(), registration.RegisterInput{
+		CompanyName: "Acme",
+		Subdomain:   "acme",
+		Email:       "owner@example.com",
+	})
+	require.ErrorIs(t, err, auditErr)
+	assert.Nil(t, result)
+	assert.Equal(t, 1, transactor.companies.createCalls)
+	assert.Equal(t, 1, transactor.users.createCalls)
+	assert.Equal(t, 1, transactor.businessLines.createCalls)
+	assert.Equal(t, 1, transactor.audit.createCalls)
+}
+
+func TestServiceRegisterMissingAuditRepository(t *testing.T) {
+	t.Parallel()
+
+	clock := &testClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
+	service, transactor, _ := newTestService(t, clock)
+	transactor.audit = nil
+
+	result, err := service.Register(context.Background(), registration.RegisterInput{
+		CompanyName: "Acme",
+		Subdomain:   "acme",
+		Email:       "owner@example.com",
+	})
+	require.ErrorIs(t, err, registration.ErrInvalidConfig)
+	assert.Nil(t, result)
+	assert.Equal(t, 0, transactor.companies.createCalls)
+	assert.Equal(t, 0, transactor.users.createCalls)
+	assert.Equal(t, 0, transactor.businessLines.createCalls)
 	assert.Empty(t, transactor.jobs.jobs)
 }
 
@@ -526,6 +633,51 @@ func TestServiceConfirmActivatesCompanyAndUser(t *testing.T) {
 	assert.Equal(t, clock.now, result.User.UpdatedAt)
 	assert.Equal(t, 1, transactor.companies.updateCalls)
 	assert.Equal(t, 1, transactor.users.updateCalls)
+
+	require.Len(t, transactor.audit.entries, 2)
+	assert.Equal(t, 2, transactor.audit.createCalls)
+	actor := audit.UserActor(u.ID)
+
+	companyEntry := transactor.audit.entries[0]
+	assert.Equal(t, c.ID, companyEntry.CompanyID)
+	assert.Equal(t, actor, companyEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, companyEntry.RootEntityType)
+	assert.Equal(t, c.ID, companyEntry.RootEntityID)
+	assert.Equal(t, audit.EntityTypeCompany, companyEntry.EntityType)
+	assert.Equal(t, c.ID, companyEntry.EntityID)
+	assert.Equal(t, audit.ActionCompanyStateChanged, companyEntry.Action)
+	assert.Equal(t, clock.now, companyEntry.CreatedAt)
+	assert.JSONEq(t, `{"state":["pending","active"]}`, string(companyEntry.Changes))
+
+	userEntry := transactor.audit.entries[1]
+	assert.Equal(t, c.ID, userEntry.CompanyID)
+	assert.Equal(t, actor, userEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, userEntry.RootEntityType)
+	assert.Equal(t, c.ID, userEntry.RootEntityID)
+	assert.Equal(t, audit.EntityTypeUser, userEntry.EntityType)
+	assert.Equal(t, u.ID, userEntry.EntityID)
+	assert.Equal(t, audit.ActionUserStateChanged, userEntry.Action)
+	assert.Equal(t, clock.now, userEntry.CreatedAt)
+	assert.JSONEq(t, `{"state":["pending","active"]}`, string(userEntry.Changes))
+}
+
+func TestServiceConfirmAuditError(t *testing.T) {
+	t.Parallel()
+
+	clock := &testClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
+	service, transactor, tokens := newTestService(t, clock)
+	c, u := seedCompanyAndUser(t, transactor, company.StatePending, user.StatePending)
+	token := signConfirmToken(t, tokens, clock, c, u)
+	auditErr := errors.New("audit unavailable")
+	transactor.audit.createErr = auditErr
+
+	result, err := service.Confirm(context.Background(), token)
+	require.ErrorIs(t, err, auditErr)
+	assert.Nil(t, result)
+	assert.Equal(t, 1, transactor.companies.updateCalls)
+	assert.Equal(t, 1, transactor.users.updateCalls)
+	assert.Equal(t, 1, transactor.audit.createCalls)
+	assert.Empty(t, transactor.audit.entries)
 }
 
 func TestServiceConfirmIsIdempotent(t *testing.T) {
@@ -543,6 +695,8 @@ func TestServiceConfirmIsIdempotent(t *testing.T) {
 	assert.Equal(t, user.StateActive, result.User.State)
 	assert.Equal(t, 0, transactor.companies.updateCalls)
 	assert.Equal(t, 0, transactor.users.updateCalls)
+	assert.Equal(t, 0, transactor.audit.createCalls)
+	assert.Empty(t, transactor.audit.entries)
 }
 
 func TestServiceConfirmActivatesOnlyPendingSide(t *testing.T) {
@@ -562,6 +716,10 @@ func TestServiceConfirmActivatesOnlyPendingSide(t *testing.T) {
 		assert.Equal(t, 0, transactor.companies.updateCalls)
 		assert.Equal(t, 1, transactor.users.updateCalls)
 		assert.Equal(t, user.StateActive, result.User.State)
+		require.Len(t, transactor.audit.entries, 1)
+		assert.Equal(t, audit.ActionUserStateChanged, transactor.audit.entries[0].Action)
+		assert.Equal(t, audit.EntityTypeUser, transactor.audit.entries[0].EntityType)
+		assert.Equal(t, u.ID, transactor.audit.entries[0].EntityID)
 	})
 
 	t.Run("company pending, user active", func(t *testing.T) {
@@ -578,6 +736,10 @@ func TestServiceConfirmActivatesOnlyPendingSide(t *testing.T) {
 		assert.Equal(t, 1, transactor.companies.updateCalls)
 		assert.Equal(t, 0, transactor.users.updateCalls)
 		assert.Equal(t, company.StateActive, result.Company.State)
+		require.Len(t, transactor.audit.entries, 1)
+		assert.Equal(t, audit.ActionCompanyStateChanged, transactor.audit.entries[0].Action)
+		assert.Equal(t, audit.EntityTypeCompany, transactor.audit.entries[0].EntityType)
+		assert.Equal(t, c.ID, transactor.audit.entries[0].EntityID)
 	})
 }
 
@@ -608,6 +770,7 @@ func TestServiceConfirmRejectsInactiveAccounts(t *testing.T) {
 			assert.Nil(t, result)
 			assert.Equal(t, 0, transactor.companies.updateCalls)
 			assert.Equal(t, 0, transactor.users.updateCalls)
+			assert.Empty(t, transactor.audit.entries)
 		})
 	}
 }
@@ -626,6 +789,10 @@ func TestServiceConfirmHandlesConcurrentStateConflict(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, company.StateActive, result.Company.State)
 	assert.Equal(t, user.StateActive, result.User.State)
+	require.Len(t, transactor.audit.entries, 1)
+	assert.Equal(t, audit.ActionUserStateChanged, transactor.audit.entries[0].Action)
+	assert.Equal(t, audit.EntityTypeUser, transactor.audit.entries[0].EntityType)
+	assert.Equal(t, u.ID, transactor.audit.entries[0].EntityID)
 }
 
 func TestServiceConfirmRejectsInvalidTokens(t *testing.T) {

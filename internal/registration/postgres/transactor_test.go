@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PlatformSale/platform_sale/internal/audit"
+	auditpostgres "github.com/PlatformSale/platform_sale/internal/audit/postgres"
 	"github.com/PlatformSale/platform_sale/internal/company"
 	companypostgres "github.com/PlatformSale/platform_sale/internal/company/postgres"
 	"github.com/PlatformSale/platform_sale/internal/platform/config"
@@ -32,10 +34,31 @@ import (
 
 var testKey = []byte("0123456789abcdef0123456789abcdef")
 
+type failingAuditRecorder struct {
+	err error
+}
+
+func (r *failingAuditRecorder) Create(context.Context, *audit.Entry) (*audit.Entry, error) {
+	return nil, r.err
+}
+
+type failingAuditTransactor struct {
+	base registration.Transactor
+	err  error
+}
+
+func (t *failingAuditTransactor) WithinTx(ctx context.Context, fn func(repos registration.Repositories) error) error {
+	return t.base.WithinTx(ctx, func(repos registration.Repositories) error {
+		repos.Audit = &failingAuditRecorder{err: t.err}
+		return fn(repos)
+	})
+}
+
 type testEnv struct {
 	pool      *pgxpool.Pool
 	companies *companypostgres.Repository
 	users     *userpostgres.Repository
+	audit     *auditpostgres.Repository
 }
 
 func setupTestEnv(t *testing.T) testEnv {
@@ -76,6 +99,7 @@ func setupTestEnv(t *testing.T) testEnv {
 		pool:      pool,
 		companies: companypostgres.NewRepository(pool),
 		users:     userpostgres.NewRepository(pool),
+		audit:     auditpostgres.NewRepository(pool),
 	}
 }
 
@@ -122,6 +146,30 @@ func newRiverClient(t *testing.T, pool *pgxpool.Pool, sender registration.EmailS
 	return client
 }
 
+func newRegistrationService(
+	t *testing.T,
+	transactor registration.Transactor,
+	clock func() time.Time,
+) (*registration.Service, *securetoken.Codec) {
+	t.Helper()
+
+	tokens, err := securetoken.New([][]byte{testKey}, clock)
+	require.NoError(t, err)
+
+	translations, err := i18n.New()
+	require.NoError(t, err)
+
+	service, err := registration.NewService(transactor, tokens, registration.Config{
+		BaseDomain:   "main-domain.com",
+		BaseURL:      "https://main-domain.com",
+		Now:          clock,
+		Translations: translations,
+	})
+	require.NoError(t, err)
+
+	return service, tokens
+}
+
 func TestTransactorRollsBackOnError(t *testing.T) {
 	env := setupTestEnv(t)
 	ctx := context.Background()
@@ -150,6 +198,19 @@ func TestTransactorRollsBackOnError(t *testing.T) {
 		}); enqueueErr != nil {
 			return enqueueErr
 		}
+		if _, auditErr := repos.Audit.Create(ctx, &audit.Entry{
+			CompanyID:      created.ID,
+			Actor:          audit.SystemActor(),
+			RootEntityType: audit.EntityTypeCompany,
+			RootEntityID:   created.ID,
+			EntityType:     audit.EntityTypeCompany,
+			EntityID:       created.ID,
+			Action:         audit.ActionCompanyCreated,
+			Changes:        audit.Changes(`{"name":[null,"Acme"]}`),
+			CreatedAt:      now,
+		}); auditErr != nil {
+			return auditErr
+		}
 		createdID = created.ID
 		return rollbackErr
 	})
@@ -161,6 +222,10 @@ func TestTransactorRollsBackOnError(t *testing.T) {
 	var jobsCount int
 	require.NoError(t, env.pool.QueryRow(ctx, "SELECT count(*) FROM river_job").Scan(&jobsCount))
 	assert.Equal(t, 0, jobsCount)
+
+	entries, err := env.audit.List(ctx, createdID, audit.Filter{}, 20, 0)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 }
 
 func TestServiceRegisterAndConfirm(t *testing.T) {
@@ -215,6 +280,41 @@ func TestServiceRegisterAndConfirm(t *testing.T) {
 	assert.Equal(t, user.StatePending, userRecord.State)
 	assert.Equal(t, "owner@example.com", userRecord.Email)
 
+	entries, err := env.audit.List(ctx, result.Company.ID, audit.Filter{}, 50, 0)
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	entriesByAction := make(map[string]audit.Entry, len(entries))
+	for _, entry := range entries {
+		entriesByAction[entry.Action] = entry
+	}
+
+	createdCompanyEntry, ok := entriesByAction[audit.ActionCompanyCreated]
+	require.True(t, ok)
+	assert.Equal(t, audit.UserActor(result.User.ID), createdCompanyEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, createdCompanyEntry.RootEntityType)
+	assert.Equal(t, result.Company.ID, createdCompanyEntry.RootEntityID)
+	assert.Equal(t, audit.EntityTypeCompany, createdCompanyEntry.EntityType)
+	assert.Equal(t, result.Company.ID, createdCompanyEntry.EntityID)
+	assert.JSONEq(t, `{"name":[null,"Acme Ltd"],"domain":[null,"acme.main-domain.com"],"state":[null,"pending"]}`, string(createdCompanyEntry.Changes))
+
+	createdUserEntry, ok := entriesByAction[audit.ActionUserCreated]
+	require.True(t, ok)
+	assert.Equal(t, audit.UserActor(result.User.ID), createdUserEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, createdUserEntry.RootEntityType)
+	assert.Equal(t, result.Company.ID, createdUserEntry.RootEntityID)
+	assert.Equal(t, audit.EntityTypeUser, createdUserEntry.EntityType)
+	assert.Equal(t, result.User.ID, createdUserEntry.EntityID)
+	assert.JSONEq(t, `{"email":[null,"owner@example.com"],"state":[null,"pending"]}`, string(createdUserEntry.Changes))
+
+	createdLineEntry, ok := entriesByAction[audit.ActionBusinessLineCreated]
+	require.True(t, ok)
+	assert.Equal(t, audit.UserActor(result.User.ID), createdLineEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, createdLineEntry.RootEntityType)
+	assert.Equal(t, result.Company.ID, createdLineEntry.RootEntityID)
+	assert.Equal(t, audit.EntityTypeBusinessLine, createdLineEntry.EntityType)
+	assert.Equal(t, defaultLine.ID, createdLineEntry.EntityID)
+	assert.JSONEq(t, `{"name":[null,"Main business"],"state":[null,"active"]}`, string(createdLineEntry.Changes))
+
 	var confirmURL string
 	select {
 	case confirmURL = <-sender.sent:
@@ -238,9 +338,35 @@ func TestServiceRegisterAndConfirm(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, user.StateActive, userRecord.State)
 
+	entries, err = env.audit.List(ctx, result.Company.ID, audit.Filter{}, 50, 0)
+	require.NoError(t, err)
+	require.Len(t, entries, 5)
+	entriesByAction = make(map[string]audit.Entry, len(entries))
+	for _, entry := range entries {
+		entriesByAction[entry.Action] = entry
+	}
+
+	companyStateEntry, ok := entriesByAction[audit.ActionCompanyStateChanged]
+	require.True(t, ok)
+	assert.Equal(t, audit.UserActor(result.User.ID), companyStateEntry.Actor)
+	assert.Equal(t, audit.EntityTypeCompany, companyStateEntry.EntityType)
+	assert.Equal(t, result.Company.ID, companyStateEntry.EntityID)
+	assert.JSONEq(t, `{"state":["pending","active"]}`, string(companyStateEntry.Changes))
+
+	userStateEntry, ok := entriesByAction[audit.ActionUserStateChanged]
+	require.True(t, ok)
+	assert.Equal(t, audit.UserActor(result.User.ID), userStateEntry.Actor)
+	assert.Equal(t, audit.EntityTypeUser, userStateEntry.EntityType)
+	assert.Equal(t, result.User.ID, userStateEntry.EntityID)
+	assert.JSONEq(t, `{"state":["pending","active"]}`, string(userStateEntry.Changes))
+
 	again, err := service.Confirm(ctx, confirmToken)
 	require.NoError(t, err)
 	assert.True(t, again.AlreadyConfirmed)
+
+	entries, err = env.audit.List(ctx, result.Company.ID, audit.Filter{}, 50, 0)
+	require.NoError(t, err)
+	assert.Len(t, entries, 5)
 
 	require.NoError(t, companyRecord.Transition(company.StateInactive))
 	_, err = env.companies.UpdateState(ctx, companyRecord.ID, company.StateActive, company.StateInactive, now)
@@ -252,4 +378,96 @@ func TestServiceRegisterAndConfirm(t *testing.T) {
 	replay, err := service.Confirm(ctx, confirmToken)
 	require.ErrorIs(t, err, registration.ErrInvalidToken)
 	assert.Nil(t, replay)
+}
+
+func TestServiceRegisterRollsBackOnAuditError(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	riverClient := newRiverClient(t, env.pool, newFakeSender())
+	baseTransactor := registrationpostgres.NewTransactor(env.pool, riverClient)
+	auditErr := errors.New("audit unavailable")
+	service, _ := newRegistrationService(t, &failingAuditTransactor{base: baseTransactor, err: auditErr}, clock)
+
+	result, err := service.Register(ctx, registration.RegisterInput{
+		CompanyName: "Acme Ltd",
+		Subdomain:   "acme",
+		Email:       "owner@example.com",
+	})
+	require.ErrorIs(t, err, auditErr)
+	assert.Nil(t, result)
+
+	var companiesCount, usersCount, businessLinesCount, auditCount, jobsCount int
+	require.NoError(t, env.pool.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*) FROM companies),
+			(SELECT count(*) FROM users),
+			(SELECT count(*) FROM business_lines),
+			(SELECT count(*) FROM audit_logs),
+			(SELECT count(*) FROM river_job)
+	`).Scan(&companiesCount, &usersCount, &businessLinesCount, &auditCount, &jobsCount))
+	assert.Zero(t, companiesCount)
+	assert.Zero(t, usersCount)
+	assert.Zero(t, businessLinesCount)
+	assert.Zero(t, auditCount)
+	assert.Zero(t, jobsCount)
+}
+
+func TestServiceConfirmRollsBackOnAuditError(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	companyRecord, err := env.companies.Create(ctx, company.Company{
+		Name:      "Acme",
+		Domain:    "acme.main-domain.com",
+		State:     company.StatePending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+	userRecord, err := env.users.Create(ctx, user.User{
+		CompanyID: companyRecord.ID,
+		Email:     "owner@example.com",
+		State:     user.StatePending,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	riverClient := newRiverClient(t, env.pool, newFakeSender())
+	baseTransactor := registrationpostgres.NewTransactor(env.pool, riverClient)
+	auditErr := errors.New("audit unavailable")
+	service, tokens := newRegistrationService(t, &failingAuditTransactor{base: baseTransactor, err: auditErr}, clock)
+
+	token, err := tokens.Sign(securetoken.Claims{
+		Purpose:   registration.ConfirmTokenPurpose,
+		CompanyID: companyRecord.ID,
+		UserID:    userRecord.ID,
+		ExpiresAt: now.Add(time.Hour),
+	})
+	require.NoError(t, err)
+
+	result, err := service.Confirm(ctx, token)
+	require.ErrorIs(t, err, auditErr)
+	assert.Nil(t, result)
+
+	gotCompany, err := env.companies.GetByID(ctx, companyRecord.ID)
+	require.NoError(t, err)
+	assert.Equal(t, company.StatePending, gotCompany.State)
+
+	gotUser, err := env.users.GetByID(ctx, userRecord.ID)
+	require.NoError(t, err)
+	assert.Equal(t, user.StatePending, gotUser.State)
+
+	entries, err := env.audit.List(ctx, companyRecord.ID, audit.Filter{}, 20, 0)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+
+	var jobsCount int
+	require.NoError(t, env.pool.QueryRow(ctx, "SELECT count(*) FROM river_job").Scan(&jobsCount))
+	assert.Zero(t, jobsCount)
 }

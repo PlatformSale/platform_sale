@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	auditpostgres "github.com/PlatformSale/platform_sale/internal/audit/postgres"
 	companypostgres "github.com/PlatformSale/platform_sale/internal/company/postgres"
 	platformpostgres "github.com/PlatformSale/platform_sale/internal/platform/postgres"
 	"github.com/PlatformSale/platform_sale/internal/registration"
@@ -34,6 +35,7 @@ func (t *Transactor) WithinTx(ctx context.Context, fn func(repos registration.Re
 			Users:         userpostgres.NewRepository(tx),
 			BusinessLines: companies,
 			Jobs:          jobs.NewEnqueuer(t.riverClient, tx),
+			Audit:         auditpostgres.NewRepository(tx),
 		})
 	})
 }

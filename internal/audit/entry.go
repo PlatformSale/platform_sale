@@ -8,6 +8,20 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	EntityTypeCompany      = "company"
+	EntityTypeUser         = "user"
+	EntityTypeBusinessLine = "business_line"
+)
+
+const (
+	ActionCompanyCreated      = "company.created"
+	ActionCompanyStateChanged = "company.state_changed"
+	ActionUserCreated         = "user.created"
+	ActionUserStateChanged    = "user.state_changed"
+	ActionBusinessLineCreated = "business_line.created"
+)
+
 type Changes json.RawMessage
 
 func (c Changes) MarshalJSON() ([]byte, error) {
