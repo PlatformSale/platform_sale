@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/platform/hostname"
 	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
@@ -38,6 +39,10 @@ type BusinessLineRepository interface {
 	CreateBusinessLine(ctx context.Context, l company.BusinessLine) (*company.BusinessLine, error)
 }
 
+type AuditRecorder interface {
+	Create(ctx context.Context, e *audit.Entry) (*audit.Entry, error)
+}
+
 type ConfirmationJob struct {
 	CompanyID   uuid.UUID
 	UserID      uuid.UUID
@@ -55,6 +60,7 @@ type Repositories struct {
 	Users         UserRepository
 	BusinessLines BusinessLineRepository
 	Jobs          JobEnqueuer
+	Audit         AuditRecorder
 }
 
 type Transactor interface {
@@ -167,6 +173,9 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (*RegisterR
 		if repos.BusinessLines == nil {
 			return fmt.Errorf("%w: business line repository is required", ErrInvalidConfig)
 		}
+		if repos.Audit == nil {
+			return fmt.Errorf("%w: audit recorder is required", ErrInvalidConfig)
+		}
 
 		created, createErr := repos.Companies.Create(ctx, *c)
 		if createErr != nil {
@@ -187,7 +196,8 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (*RegisterR
 		if lineErr != nil {
 			return lineErr
 		}
-		if _, lineErr := repos.BusinessLines.CreateBusinessLine(ctx, *line); lineErr != nil {
+		createdLine, lineErr := repos.BusinessLines.CreateBusinessLine(ctx, *line)
+		if lineErr != nil {
 			return lineErr
 		}
 
@@ -209,6 +219,32 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (*RegisterR
 			ConfirmURL:  s.confirmURL(token),
 		}); enqueueErr != nil {
 			return fmt.Errorf("enqueue confirmation email: %w", enqueueErr)
+		}
+
+		actor := audit.UserActor(createdUserRecord.ID)
+
+		companyEntry, entryErr := newCompanyCreatedEntry(created, actor, now)
+		if entryErr != nil {
+			return entryErr
+		}
+		if auditErr := recordAudit(ctx, repos.Audit, companyEntry); auditErr != nil {
+			return auditErr
+		}
+
+		userEntry, entryErr := newUserCreatedEntry(createdUserRecord, actor, now)
+		if entryErr != nil {
+			return entryErr
+		}
+		if auditErr := recordAudit(ctx, repos.Audit, userEntry); auditErr != nil {
+			return auditErr
+		}
+
+		lineEntry, entryErr := newBusinessLineCreatedEntry(createdLine, actor, now)
+		if entryErr != nil {
+			return entryErr
+		}
+		if auditErr := recordAudit(ctx, repos.Audit, lineEntry); auditErr != nil {
+			return auditErr
 		}
 
 		createdCompany = created
@@ -246,6 +282,10 @@ func (s *Service) Confirm(ctx context.Context, token string) (*ConfirmResult, er
 	var result ConfirmResult
 
 	err = s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		if repos.Audit == nil {
+			return fmt.Errorf("%w: audit recorder is required", ErrInvalidConfig)
+		}
+
 		companyRecord, err := repos.Companies.GetByID(ctx, claims.CompanyID)
 		if err != nil {
 			if errors.Is(err, company.ErrNotFound) {
@@ -268,13 +308,19 @@ func (s *Service) Confirm(ctx context.Context, token string) (*ConfirmResult, er
 			return ErrInvalidToken
 		}
 
-		activated := false
+		companyActivated := false
+		userActivated := false
+		var (
+			companyFrom, companyTo company.State
+			userFrom, userTo       user.State
+		)
 
 		if companyRecord.State == company.StatePending {
+			previousState := companyRecord.State
 			if err := companyRecord.Transition(company.StateActive); err != nil {
 				return err
 			}
-			updated, updateErr := repos.Companies.UpdateState(ctx, companyRecord.ID, company.StatePending, company.StateActive, now)
+			updated, updateErr := repos.Companies.UpdateState(ctx, companyRecord.ID, previousState, companyRecord.State, now)
 			if updateErr != nil {
 				if !errors.Is(updateErr, company.ErrStateConflict) {
 					return updateErr
@@ -293,15 +339,18 @@ func (s *Service) Confirm(ctx context.Context, token string) (*ConfirmResult, er
 				}
 			} else {
 				companyRecord = updated
-				activated = true
+				companyActivated = true
+				companyFrom = previousState
+				companyTo = updated.State
 			}
 		}
 
 		if userRecord.State == user.StatePending {
+			previousState := userRecord.State
 			if err := userRecord.Transition(user.StateActive); err != nil {
 				return err
 			}
-			updated, updateErr := repos.Users.UpdateState(ctx, userRecord.ID, user.StatePending, user.StateActive, now)
+			updated, updateErr := repos.Users.UpdateState(ctx, userRecord.ID, previousState, userRecord.State, now)
 			if updateErr != nil {
 				if !errors.Is(updateErr, user.ErrStateConflict) {
 					return updateErr
@@ -320,14 +369,36 @@ func (s *Service) Confirm(ctx context.Context, token string) (*ConfirmResult, er
 				}
 			} else {
 				userRecord = updated
-				activated = true
+				userActivated = true
+				userFrom = previousState
+				userTo = updated.State
+			}
+		}
+
+		actor := audit.UserActor(userRecord.ID)
+		if companyActivated {
+			entry, entryErr := newCompanyStateChangedEntry(companyRecord.ID, companyFrom, companyTo, actor, now)
+			if entryErr != nil {
+				return entryErr
+			}
+			if auditErr := recordAudit(ctx, repos.Audit, entry); auditErr != nil {
+				return auditErr
+			}
+		}
+		if userActivated {
+			entry, entryErr := newUserStateChangedEntry(companyRecord.ID, userRecord.ID, userFrom, userTo, actor, now)
+			if entryErr != nil {
+				return entryErr
+			}
+			if auditErr := recordAudit(ctx, repos.Audit, entry); auditErr != nil {
+				return auditErr
 			}
 		}
 
 		result = ConfirmResult{
 			Company:          companyRecord,
 			User:             userRecord,
-			AlreadyConfirmed: !activated,
+			AlreadyConfirmed: !companyActivated && !userActivated,
 		}
 		return nil
 	})
@@ -340,4 +411,12 @@ func (s *Service) Confirm(ctx context.Context, token string) (*ConfirmResult, er
 
 func (s *Service) confirmURL(token string) string {
 	return s.baseURL + "/join/confirm?token=" + url.QueryEscape(token)
+}
+
+func recordAudit(ctx context.Context, recorder AuditRecorder, entry *audit.Entry) error {
+	if _, err := recorder.Create(ctx, entry); err != nil {
+		return fmt.Errorf("record audit entry: %w", err)
+	}
+
+	return nil
 }
