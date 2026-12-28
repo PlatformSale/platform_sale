@@ -100,17 +100,17 @@ func (r *Repository) Count(ctx context.Context, companyID uuid.UUID, filter audi
 	return count, nil
 }
 
-func filterParams(filter audit.Filter) (string, uuid.UUID, string, uuid.UUID) {
-	var rootType, entityType string
-	var rootID, entityID uuid.UUID
+func filterParams(filter audit.Filter) (pgtype.Text, pgtype.UUID, pgtype.Text, pgtype.UUID) {
+	var rootType, entityType pgtype.Text
+	var rootID, entityID pgtype.UUID
 
 	if filter.Root != nil {
-		rootType = filter.Root.Type
-		rootID = filter.Root.ID
+		rootType = pgtype.Text{String: filter.Root.Type, Valid: true}
+		rootID = pgtype.UUID{Bytes: filter.Root.ID, Valid: true}
 	}
 	if filter.Entity != nil {
-		entityType = filter.Entity.Type
-		entityID = filter.Entity.ID
+		entityType = pgtype.Text{String: filter.Entity.Type, Valid: true}
+		entityID = pgtype.UUID{Bytes: filter.Entity.ID, Valid: true}
 	}
 
 	return rootType, rootID, entityType, entityID

@@ -17,18 +17,18 @@ const countAuditEntries = `-- name: CountAuditEntries :one
 SELECT COUNT(*)
 FROM audit_log
 WHERE company_id = $1
-  AND ($2::text = '' OR root_entity_type = $2::text)
-  AND ($3::uuid = '00000000-0000-0000-0000-000000000000'::uuid OR root_entity_id = $3::uuid)
-  AND ($4::text = '' OR entity_type = $4::text)
-  AND ($5::uuid = '00000000-0000-0000-0000-000000000000'::uuid OR entity_id = $5::uuid)
+  AND ($2::text IS NULL OR root_entity_type = $2::text)
+  AND ($3::uuid IS NULL OR root_entity_id = $3::uuid)
+  AND ($4::text IS NULL OR entity_type = $4::text)
+  AND ($5::uuid IS NULL OR entity_id = $5::uuid)
 `
 
 type CountAuditEntriesParams struct {
 	CompanyID      uuid.UUID
-	RootEntityType string
-	RootEntityID   uuid.UUID
-	EntityType     string
-	EntityID       uuid.UUID
+	RootEntityType pgtype.Text
+	RootEntityID   pgtype.UUID
+	EntityType     pgtype.Text
+	EntityID       pgtype.UUID
 }
 
 func (q *Queries) CountAuditEntries(ctx context.Context, arg CountAuditEntriesParams) (int64, error) {
@@ -97,20 +97,20 @@ const listAuditEntries = `-- name: ListAuditEntries :many
 SELECT id, company_id, actor_type, actor_id, root_entity_type, root_entity_id, entity_type, entity_id, action, changes, created_at
 FROM audit_log
 WHERE company_id = $1
-  AND ($2::text = '' OR root_entity_type = $2::text)
-  AND ($3::uuid = '00000000-0000-0000-0000-000000000000'::uuid OR root_entity_id = $3::uuid)
-  AND ($4::text = '' OR entity_type = $4::text)
-  AND ($5::uuid = '00000000-0000-0000-0000-000000000000'::uuid OR entity_id = $5::uuid)
+  AND ($2::text IS NULL OR root_entity_type = $2::text)
+  AND ($3::uuid IS NULL OR root_entity_id = $3::uuid)
+  AND ($4::text IS NULL OR entity_type = $4::text)
+  AND ($5::uuid IS NULL OR entity_id = $5::uuid)
 ORDER BY created_at DESC, id
 LIMIT $6 OFFSET $7
 `
 
 type ListAuditEntriesParams struct {
 	CompanyID      uuid.UUID
-	RootEntityType string
-	RootEntityID   uuid.UUID
-	EntityType     string
-	EntityID       uuid.UUID
+	RootEntityType pgtype.Text
+	RootEntityID   pgtype.UUID
+	EntityType     pgtype.Text
+	EntityID       pgtype.UUID
 	Limit          int32
 	Offset         int32
 }
