@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PlatformSale/platform_sale/internal/company"
+	"github.com/PlatformSale/platform_sale/internal/platform/i18n"
 	"github.com/PlatformSale/platform_sale/internal/platform/securetoken"
 	"github.com/PlatformSale/platform_sale/internal/registration"
 	"github.com/PlatformSale/platform_sale/internal/user"
@@ -149,6 +150,29 @@ func (f *fakeUserRepository) UpdateState(_ context.Context, id uuid.UUID, curren
 	return &u, nil
 }
 
+type fakeBusinessLineRepository struct {
+	records     map[uuid.UUID]company.BusinessLine
+	lines       []company.BusinessLine
+	createErr   error
+	createCalls int
+}
+
+func newFakeBusinessLineRepository() *fakeBusinessLineRepository {
+	return &fakeBusinessLineRepository{records: map[uuid.UUID]company.BusinessLine{}}
+}
+
+func (f *fakeBusinessLineRepository) CreateBusinessLine(_ context.Context, l company.BusinessLine) (*company.BusinessLine, error) {
+	f.createCalls++
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+
+	l.ID = uuid.New()
+	f.records[l.ID] = l
+	f.lines = append(f.lines, l)
+	return &l, nil
+}
+
 type fakeJobEnqueuer struct {
 	jobs []registration.ConfirmationJob
 	err  error
@@ -164,11 +188,12 @@ func (f *fakeJobEnqueuer) EnqueueConfirmation(_ context.Context, job registratio
 }
 
 type fakeTransactor struct {
-	companies *fakeCompanyRepository
-	users     *fakeUserRepository
-	jobs      *fakeJobEnqueuer
-	calls     int
-	err       error
+	companies     *fakeCompanyRepository
+	users         *fakeUserRepository
+	businessLines *fakeBusinessLineRepository
+	jobs          *fakeJobEnqueuer
+	calls         int
+	err           error
 }
 
 func (f *fakeTransactor) WithinTx(ctx context.Context, fn func(repos registration.Repositories) error) error {
@@ -177,11 +202,16 @@ func (f *fakeTransactor) WithinTx(ctx context.Context, fn func(repos registratio
 		return f.err
 	}
 
-	return fn(registration.Repositories{
+	repos := registration.Repositories{
 		Companies: f.companies,
 		Users:     f.users,
 		Jobs:      f.jobs,
-	})
+	}
+	if f.businessLines != nil {
+		repos.BusinessLines = f.businessLines
+	}
+
+	return fn(repos)
 }
 
 func newTestService(t *testing.T, clock *testClock) (*registration.Service, *fakeTransactor, *securetoken.Codec) {
@@ -190,16 +220,21 @@ func newTestService(t *testing.T, clock *testClock) (*registration.Service, *fak
 	tokens, err := securetoken.New([][]byte{testKey}, clock.Now)
 	require.NoError(t, err)
 
+	translations, err := i18n.New()
+	require.NoError(t, err)
+
 	transactor := &fakeTransactor{
-		companies: newFakeCompanyRepository(),
-		users:     newFakeUserRepository(),
-		jobs:      &fakeJobEnqueuer{},
+		companies:     newFakeCompanyRepository(),
+		users:         newFakeUserRepository(),
+		businessLines: newFakeBusinessLineRepository(),
+		jobs:          &fakeJobEnqueuer{},
 	}
 
 	service, err := registration.NewService(transactor, tokens, registration.Config{
-		BaseDomain: "main-domain.com",
-		BaseURL:    "https://main-domain.com/",
-		Now:        clock.Now,
+		BaseDomain:   "main-domain.com",
+		BaseURL:      "https://main-domain.com/",
+		Now:          clock.Now,
+		Translations: translations,
 	})
 	require.NoError(t, err)
 
@@ -212,28 +247,38 @@ func TestNewServiceRejectsInvalidConfig(t *testing.T) {
 	clock := &testClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
 	tokens, err := securetoken.New([][]byte{testKey}, clock.Now)
 	require.NoError(t, err)
+	translations, err := i18n.New()
+	require.NoError(t, err)
 	transactor := &fakeTransactor{
-		companies: newFakeCompanyRepository(),
-		users:     newFakeUserRepository(),
-		jobs:      &fakeJobEnqueuer{},
+		companies:     newFakeCompanyRepository(),
+		users:         newFakeUserRepository(),
+		businessLines: newFakeBusinessLineRepository(),
+		jobs:          &fakeJobEnqueuer{},
 	}
 
-	_, err = registration.NewService(nil, tokens, registration.Config{BaseDomain: "main-domain.com"})
+	_, err = registration.NewService(nil, tokens, registration.Config{BaseDomain: "main-domain.com", Translations: translations})
 	require.ErrorIs(t, err, registration.ErrInvalidConfig)
 
-	_, err = registration.NewService(transactor, nil, registration.Config{BaseDomain: "main-domain.com"})
+	_, err = registration.NewService(transactor, nil, registration.Config{BaseDomain: "main-domain.com", Translations: translations})
 	require.ErrorIs(t, err, registration.ErrInvalidConfig)
 
-	_, err = registration.NewService(transactor, tokens, registration.Config{BaseDomain: "bad domain"})
+	_, err = registration.NewService(transactor, tokens, registration.Config{BaseDomain: "main-domain.com"})
+	require.ErrorIs(t, err, registration.ErrInvalidConfig)
+
+	_, err = registration.NewService(transactor, tokens, registration.Config{BaseDomain: "bad domain", Translations: translations})
 	require.ErrorIs(t, err, registration.ErrInvalidConfig)
 
 	_, err = registration.NewService(transactor, tokens, registration.Config{
-		BaseDomain: "main-domain.com",
-		ConfirmTTL: -time.Minute,
+		BaseDomain:   "main-domain.com",
+		ConfirmTTL:   -time.Minute,
+		Translations: translations,
 	})
 	require.ErrorIs(t, err, registration.ErrInvalidConfig)
 
-	service, err := registration.NewService(transactor, tokens, registration.Config{BaseDomain: "main-domain.com"})
+	service, err := registration.NewService(transactor, tokens, registration.Config{
+		BaseDomain:   "main-domain.com",
+		Translations: translations,
+	})
 	require.NoError(t, err)
 	assert.NotNil(t, service)
 }
@@ -266,6 +311,14 @@ func TestServiceRegister(t *testing.T) {
 	assert.Equal(t, result.Company.ID, result.User.CompanyID)
 	assert.Equal(t, "owner@example.com", result.User.Email)
 	assert.Equal(t, user.StatePending, result.User.State)
+
+	require.Len(t, transactor.businessLines.lines, 1)
+	line := transactor.businessLines.lines[0]
+	assert.Equal(t, result.Company.ID, line.CompanyID)
+	assert.Equal(t, "Main business", line.Name)
+	assert.Equal(t, company.BusinessLineStateActive, line.State)
+	assert.Equal(t, clock.now, line.CreatedAt)
+	assert.Equal(t, clock.now, line.UpdatedAt)
 
 	require.Len(t, transactor.jobs.jobs, 1)
 	job := transactor.jobs.jobs[0]
@@ -350,6 +403,47 @@ func TestServiceRegisterDomainTaken(t *testing.T) {
 	require.ErrorIs(t, err, company.ErrDomainTaken)
 	assert.Equal(t, 1, transactor.companies.createCalls)
 	assert.Equal(t, 0, transactor.users.createCalls)
+	assert.Equal(t, 0, transactor.businessLines.createCalls)
+	assert.Empty(t, transactor.jobs.jobs)
+}
+
+func TestServiceRegisterBusinessLineCreateError(t *testing.T) {
+	t.Parallel()
+
+	clock := &testClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
+	service, transactor, _ := newTestService(t, clock)
+	createErr := errors.New("business line repo unavailable")
+	transactor.businessLines.createErr = createErr
+
+	result, err := service.Register(context.Background(), registration.RegisterInput{
+		CompanyName: "Acme",
+		Subdomain:   "acme",
+		Email:       "owner@example.com",
+	})
+	require.ErrorIs(t, err, createErr)
+	assert.Nil(t, result)
+	assert.Equal(t, 1, transactor.companies.createCalls)
+	assert.Equal(t, 1, transactor.users.createCalls)
+	assert.Equal(t, 1, transactor.businessLines.createCalls)
+	assert.Empty(t, transactor.jobs.jobs)
+}
+
+func TestServiceRegisterMissingBusinessLineRepository(t *testing.T) {
+	t.Parallel()
+
+	clock := &testClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
+	service, transactor, _ := newTestService(t, clock)
+	transactor.businessLines = nil
+
+	result, err := service.Register(context.Background(), registration.RegisterInput{
+		CompanyName: "Acme",
+		Subdomain:   "acme",
+		Email:       "owner@example.com",
+	})
+	require.ErrorIs(t, err, registration.ErrInvalidConfig)
+	assert.Nil(t, result)
+	assert.Equal(t, 0, transactor.companies.createCalls)
+	assert.Equal(t, 0, transactor.users.createCalls)
 	assert.Empty(t, transactor.jobs.jobs)
 }
 
@@ -370,6 +464,7 @@ func TestServiceRegisterEnqueueError(t *testing.T) {
 	assert.Nil(t, result)
 	assert.Equal(t, 1, transactor.companies.createCalls)
 	assert.Equal(t, 1, transactor.users.createCalls)
+	assert.Equal(t, 1, transactor.businessLines.createCalls)
 	assert.Empty(t, transactor.jobs.jobs)
 }
 

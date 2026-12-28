@@ -10,6 +10,15 @@ import (
 	"github.com/google/uuid"
 )
 
+type BusinessLine struct {
+	ID        uuid.UUID
+	CompanyID uuid.UUID
+	Name      string
+	State     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 type Company struct {
 	ID        uuid.UUID
 	Name      string

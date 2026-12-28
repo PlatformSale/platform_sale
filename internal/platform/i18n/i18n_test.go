@@ -109,5 +109,6 @@ func TestNewLoadsEmbeddedEnglishMessages(t *testing.T) {
 	localizer := bundle.DefaultLocalizer()
 	assert.Equal(t, "en", localizer.Language())
 	assert.Equal(t, "Register your company", localizer.T("join.welcome.title"))
+	assert.Equal(t, "Main business", localizer.T("business_line.default.main"))
 	assert.Equal(t, "Something went wrong", localizer.T("error.something_went_wrong"))
 }

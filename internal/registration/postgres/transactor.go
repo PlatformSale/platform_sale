@@ -28,10 +28,12 @@ func NewTransactor(pool *pgxpool.Pool, riverClient *river.Client[pgx.Tx]) *Trans
 
 func (t *Transactor) WithinTx(ctx context.Context, fn func(repos registration.Repositories) error) error {
 	return platformpostgres.WithTx(ctx, t.pool, func(tx pgx.Tx) error {
+		companies := companypostgres.NewRepository(tx)
 		return fn(registration.Repositories{
-			Companies: companypostgres.NewRepository(tx),
-			Users:     userpostgres.NewRepository(tx),
-			Jobs:      jobs.NewEnqueuer(t.riverClient, tx),
+			Companies:     companies,
+			Users:         userpostgres.NewRepository(tx),
+			BusinessLines: companies,
+			Jobs:          jobs.NewEnqueuer(t.riverClient, tx),
 		})
 	})
 }

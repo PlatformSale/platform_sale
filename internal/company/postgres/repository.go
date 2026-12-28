@@ -126,12 +126,113 @@ func (r *Repository) UpdateState(ctx context.Context, id uuid.UUID, currentState
 	return &updated, nil
 }
 
+func (r *Repository) CreateBusinessLine(ctx context.Context, l company.BusinessLine) (*company.BusinessLine, error) {
+	row, err := r.queries.CreateBusinessLine(ctx, CreateBusinessLineParams{
+		CompanyID: l.CompanyID,
+		Name:      l.Name,
+		State:     string(l.State),
+		CreatedAt: l.CreatedAt,
+		UpdatedAt: l.UpdatedAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create business line: %w", err)
+	}
+
+	created := toBusinessLineDomain(row)
+	return &created, nil
+}
+
+func (r *Repository) GetBusinessLineByID(ctx context.Context, id uuid.UUID) (*company.BusinessLine, error) {
+	row, err := r.queries.GetBusinessLineByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, company.ErrBusinessLineNotFound
+		}
+
+		return nil, fmt.Errorf("get business line by id: %w", err)
+	}
+
+	result := toBusinessLineDomain(row)
+	return &result, nil
+}
+
+func (r *Repository) GetDefaultBusinessLine(ctx context.Context, companyID uuid.UUID) (*company.BusinessLine, error) {
+	row, err := r.queries.GetDefaultBusinessLine(ctx, companyID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, company.ErrBusinessLineNotFound
+		}
+
+		return nil, fmt.Errorf("get default business line: %w", err)
+	}
+
+	result := toBusinessLineDomain(row)
+	return &result, nil
+}
+
+func (r *Repository) ListBusinessLinesByCompany(ctx context.Context, companyID uuid.UUID) ([]company.BusinessLine, error) {
+	rows, err := r.queries.ListBusinessLinesByCompany(ctx, companyID)
+	if err != nil {
+		return nil, fmt.Errorf("list business lines by company: %w", err)
+	}
+
+	lines := make([]company.BusinessLine, 0, len(rows))
+	for _, row := range rows {
+		lines = append(lines, toBusinessLineDomain(row))
+	}
+
+	return lines, nil
+}
+
+func (r *Repository) UpdateBusinessLineState(ctx context.Context, id, companyID uuid.UUID, currentState, nextState company.BusinessLineState, updatedAt time.Time) (*company.BusinessLine, error) {
+	row, err := r.queries.UpdateBusinessLineState(ctx, UpdateBusinessLineStateParams{
+		NextState:    string(nextState),
+		UpdatedAt:    updatedAt,
+		ID:           id,
+		CompanyID:    companyID,
+		CurrentState: string(currentState),
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			existing, getErr := r.queries.GetBusinessLineByID(ctx, id)
+			if getErr != nil {
+				if errors.Is(getErr, pgx.ErrNoRows) {
+					return nil, company.ErrBusinessLineNotFound
+				}
+
+				return nil, fmt.Errorf("get business line by id: %w", getErr)
+			}
+			if existing.CompanyID != companyID {
+				return nil, company.ErrBusinessLineNotFound
+			}
+
+			return nil, company.ErrBusinessLineStateConflict
+		}
+
+		return nil, fmt.Errorf("update business line state: %w", err)
+	}
+
+	updated := toBusinessLineDomain(row)
+	return &updated, nil
+}
+
 func toDomain(row Company) company.Company {
 	return company.Company{
 		ID:        row.ID,
 		Name:      row.Name,
 		Domain:    row.Domain,
 		State:     company.State(row.State),
+		CreatedAt: row.CreatedAt,
+		UpdatedAt: row.UpdatedAt,
+	}
+}
+
+func toBusinessLineDomain(row BusinessLine) company.BusinessLine {
+	return company.BusinessLine{
+		ID:        row.ID,
+		CompanyID: row.CompanyID,
+		Name:      row.Name,
+		State:     company.BusinessLineState(row.State),
 		CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt,
 	}
