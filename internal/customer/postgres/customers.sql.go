@@ -279,6 +279,83 @@ func (q *Queries) ListCustomersByBusinessLine(ctx context.Context, arg ListCusto
 	return items, nil
 }
 
+const updateCompanyDetails = `-- name: UpdateCompanyDetails :one
+UPDATE customer_company_details
+SET legal_name = $1, legal_name_short = $2, registration_number = $3, country_code = $4
+WHERE id = $5
+RETURNING id, legal_name, legal_name_short, registration_number, country_code
+`
+
+type UpdateCompanyDetailsParams struct {
+	LegalName          string
+	LegalNameShort     pgtype.Text
+	RegistrationNumber pgtype.Text
+	CountryCode        pgtype.Text
+	ID                 uuid.UUID
+}
+
+func (q *Queries) UpdateCompanyDetails(ctx context.Context, arg UpdateCompanyDetailsParams) (CustomerCompanyDetail, error) {
+	row := q.db.QueryRow(ctx, updateCompanyDetails,
+		arg.LegalName,
+		arg.LegalNameShort,
+		arg.RegistrationNumber,
+		arg.CountryCode,
+		arg.ID,
+	)
+	var i CustomerCompanyDetail
+	err := row.Scan(
+		&i.ID,
+		&i.LegalName,
+		&i.LegalNameShort,
+		&i.RegistrationNumber,
+		&i.CountryCode,
+	)
+	return i, err
+}
+
+const updateCustomer = `-- name: UpdateCustomer :one
+UPDATE customers
+SET name = $1, email = $2, tax_id = $3, updated_at = $4
+WHERE id = $5 AND company_id = $6 AND updated_at = $7
+RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at
+`
+
+type UpdateCustomerParams struct {
+	Name              string
+	Email             pgtype.Text
+	TaxID             pgtype.Text
+	UpdatedAt         time.Time
+	ID                uuid.UUID
+	CompanyID         uuid.UUID
+	ExpectedUpdatedAt time.Time
+}
+
+func (q *Queries) UpdateCustomer(ctx context.Context, arg UpdateCustomerParams) (Customer, error) {
+	row := q.db.QueryRow(ctx, updateCustomer,
+		arg.Name,
+		arg.Email,
+		arg.TaxID,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.CompanyID,
+		arg.ExpectedUpdatedAt,
+	)
+	var i Customer
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.BusinessLineID,
+		&i.Kind,
+		&i.Name,
+		&i.Email,
+		&i.TaxID,
+		&i.State,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateCustomerState = `-- name: UpdateCustomerState :one
 UPDATE customers
 SET state = $1, updated_at = $2
@@ -314,6 +391,40 @@ func (q *Queries) UpdateCustomerState(ctx context.Context, arg UpdateCustomerSta
 		&i.State,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateIndividualDetails = `-- name: UpdateIndividualDetails :one
+UPDATE customer_individual_details
+SET first_name = $1, last_name = $2, middle_name = $3, birth_date = $4
+WHERE id = $5
+RETURNING id, first_name, last_name, middle_name, birth_date
+`
+
+type UpdateIndividualDetailsParams struct {
+	FirstName  string
+	LastName   string
+	MiddleName pgtype.Text
+	BirthDate  pgtype.Date
+	ID         uuid.UUID
+}
+
+func (q *Queries) UpdateIndividualDetails(ctx context.Context, arg UpdateIndividualDetailsParams) (CustomerIndividualDetail, error) {
+	row := q.db.QueryRow(ctx, updateIndividualDetails,
+		arg.FirstName,
+		arg.LastName,
+		arg.MiddleName,
+		arg.BirthDate,
+		arg.ID,
+	)
+	var i CustomerIndividualDetail
+	err := row.Scan(
+		&i.ID,
+		&i.FirstName,
+		&i.LastName,
+		&i.MiddleName,
+		&i.BirthDate,
 	)
 	return i, err
 }

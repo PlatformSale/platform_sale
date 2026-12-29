@@ -10,36 +10,40 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/customer"
 )
 
 type fakeRepository struct {
-	createdCustomer   *customer.Customer
-	createCustomerErr error
-	byID              *customer.Customer
-	byIDErr           error
-	lastGetID         uuid.UUID
-	lastGetCompanyID  uuid.UUID
-	list              []customer.Customer
-	listErr           error
-	count             int64
-	countErr          error
-	updated           *customer.Customer
-	updateErr         error
-	lastUpdateID      uuid.UUID
-	lastUpdateCompany uuid.UUID
-	lastFrom          customer.State
-	lastTo            customer.State
-	lastUpdated       time.Time
-	createdAccount    *customer.BankAccount
-	createAccountErr  error
-	accountByID       *customer.BankAccount
-	accountByIDErr    error
-	accounts          []customer.BankAccount
-	accountsErr       error
-	closedAccount     *customer.BankAccount
-	closeErr          error
-	lastCloseValidTo  time.Time
+	createdCustomer    *customer.Customer
+	createCustomerErr  error
+	updatedCustomer    *customer.Customer
+	updateErr          error
+	byID               *customer.Customer
+	byIDErr            error
+	lastGetID          uuid.UUID
+	lastGetCompanyID   uuid.UUID
+	list               []customer.Customer
+	listErr            error
+	count              int64
+	countErr           error
+	updated            *customer.Customer
+	updateStateErr     error
+	lastUpdateID       uuid.UUID
+	lastUpdateExpected time.Time
+	lastUpdateCompany  uuid.UUID
+	lastFrom           customer.State
+	lastTo             customer.State
+	lastUpdated        time.Time
+	createdAccount     *customer.BankAccount
+	createAccountErr   error
+	accountByID        *customer.BankAccount
+	accountByIDErr     error
+	accounts           []customer.BankAccount
+	accountsErr        error
+	closedAccount      *customer.BankAccount
+	closeErr           error
+	lastCloseValidTo   time.Time
 }
 
 func (f *fakeRepository) Create(_ context.Context, c *customer.Customer) (*customer.Customer, error) {
@@ -51,6 +55,17 @@ func (f *fakeRepository) Create(_ context.Context, c *customer.Customer) (*custo
 	created.ID = uuid.New()
 	f.createdCustomer = &created
 	return &created, nil
+}
+
+func (f *fakeRepository) Update(_ context.Context, c *customer.Customer, expectedUpdatedAt time.Time) (*customer.Customer, error) {
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+
+	f.lastUpdateExpected = expectedUpdatedAt
+	updated := *c
+	f.updatedCustomer = &updated
+	return &updated, nil
 }
 
 func (f *fakeRepository) GetByID(_ context.Context, id, companyID uuid.UUID) (*customer.Customer, error) {
@@ -85,8 +100,8 @@ func (f *fakeRepository) UpdateState(_ context.Context, id, companyID uuid.UUID,
 	f.lastFrom = currentState
 	f.lastTo = nextState
 	f.lastUpdated = updatedAt
-	if f.updateErr != nil {
-		return nil, f.updateErr
+	if f.updateStateErr != nil {
+		return nil, f.updateStateErr
 	}
 
 	return f.updated, nil
@@ -128,14 +143,68 @@ func (f *fakeRepository) CloseBankAccount(_ context.Context, _, _, _ uuid.UUID, 
 	return f.closedAccount, nil
 }
 
+type fakeAuditRecorder struct {
+	entries     []audit.Entry
+	createErr   error
+	createCalls int
+}
+
+func (f *fakeAuditRecorder) Create(_ context.Context, e *audit.Entry) (*audit.Entry, error) {
+	f.createCalls++
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+
+	copied := *e
+	f.entries = append(f.entries, copied)
+	return &copied, nil
+}
+
+type fakeTransactor struct {
+	repository *fakeRepository
+	audit      *fakeAuditRecorder
+	calls      int
+	err        error
+}
+
+func (f *fakeTransactor) WithinTx(_ context.Context, fn func(repos customer.Repositories) error) error {
+	f.calls++
+	if f.err != nil {
+		return f.err
+	}
+
+	return fn(customer.Repositories{
+		Customers: f.repository,
+		Audit:     f.audit,
+	})
+}
+
+func newTestService(transactor *fakeTransactor, now func() time.Time) *customer.Service {
+	return customer.NewService(transactor.repository, transactor, now)
+}
+
+func newTestTransactor(repository *fakeRepository) *fakeTransactor {
+	if repository == nil {
+		repository = &fakeRepository{}
+	}
+
+	return &fakeTransactor{
+		repository: repository,
+		audit:      &fakeAuditRecorder{},
+	}
+}
+
+var testActor = audit.UserActor(uuid.New())
+
 func TestServiceCreateCompany(t *testing.T) {
 	t.Parallel()
 
 	fixedNow := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	repository := &fakeRepository{}
-	service := customer.NewService(repository, func() time.Time { return fixedNow })
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, func() time.Time { return fixedNow })
 
-	created, err := service.CreateCompany(context.Background(), customer.CreateCompanyInput{
+	created, err := service.CreateCompany(context.Background(), testActor, customer.CreateCompanyInput{
 		CompanyID:      uuid.New(),
 		BusinessLineID: uuid.New(),
 		Email:          "  BUYER@Example.com ",
@@ -152,15 +221,22 @@ func TestServiceCreateCompany(t *testing.T) {
 	assert.Equal(t, fixedNow, created.CreatedAt)
 	require.NotNil(t, repository.createdCustomer)
 	assert.Equal(t, created, repository.createdCustomer)
+
+	require.Len(t, transactor.audit.entries, 1)
+	assert.Equal(t, audit.ActionCustomerCreated, transactor.audit.entries[0].Action)
+	assert.Equal(t, audit.EntityTypeCustomer, transactor.audit.entries[0].EntityType)
+	assert.Equal(t, created.ID, transactor.audit.entries[0].EntityID)
+	assert.Equal(t, testActor, transactor.audit.entries[0].Actor)
 }
 
 func TestServiceCreateIndividual(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeRepository{}
-	service := customer.NewService(repository, nil)
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
 
-	created, err := service.CreateIndividual(context.Background(), customer.CreateIndividualInput{
+	created, err := service.CreateIndividual(context.Background(), testActor, customer.CreateIndividualInput{
 		CompanyID:      uuid.New(),
 		BusinessLineID: uuid.New(),
 		FirstName:      "Ivan",
@@ -170,36 +246,181 @@ func TestServiceCreateIndividual(t *testing.T) {
 
 	assert.Equal(t, customer.KindIndividual, created.Kind)
 	assert.Equal(t, "Ivan Petrov", created.Name)
+	assert.Len(t, transactor.audit.entries, 1)
 }
 
 func TestServiceCreateValidationErrorDoesNotCallRepository(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeRepository{}
-	service := customer.NewService(repository, nil)
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
 
-	_, err := service.CreateCompany(context.Background(), customer.CreateCompanyInput{
+	_, err := service.CreateCompany(context.Background(), testActor, customer.CreateCompanyInput{
 		CompanyID:      uuid.New(),
 		BusinessLineID: uuid.New(),
 		LegalName:      "  ",
 	})
 	require.ErrorIs(t, err, customer.ErrInvalidName)
 	assert.Nil(t, repository.createdCustomer)
+	assert.Len(t, transactor.audit.entries, 0)
 }
 
 func TestServiceCreatePropagatesRepositoryError(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeRepository{createCustomerErr: customer.ErrEmailTaken}
-	service := customer.NewService(repository, nil)
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
 
-	_, err := service.CreateCompany(context.Background(), customer.CreateCompanyInput{
+	_, err := service.CreateCompany(context.Background(), testActor, customer.CreateCompanyInput{
 		CompanyID:      uuid.New(),
 		BusinessLineID: uuid.New(),
 		LegalName:      "Acme",
 		Email:          "buyer@example.com",
 	})
 	require.ErrorIs(t, err, customer.ErrEmailTaken)
+	assert.Len(t, transactor.audit.entries, 0)
+}
+
+func TestServiceCreatePropagatesAuditError(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeRepository{}
+	transactor := newTestTransactor(repository)
+	transactor.audit.createErr = customer.ErrEmailTaken
+	service := newTestService(transactor, nil)
+
+	_, err := service.CreateCompany(context.Background(), testActor, customer.CreateCompanyInput{
+		CompanyID:      uuid.New(),
+		BusinessLineID: uuid.New(),
+		LegalName:      "Acme",
+	})
+	require.ErrorIs(t, err, customer.ErrEmailTaken)
+	assert.Equal(t, 1, transactor.audit.createCalls)
+}
+
+func TestServiceUpdateCompany(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	id := uuid.New()
+	companyID := uuid.New()
+	existing := &customer.Customer{
+		ID:        id,
+		CompanyID: companyID,
+		Kind:      customer.KindCompany,
+		Name:      "Old Name",
+		Email:     "old@example.com",
+		State:     customer.StateActive,
+		UpdatedAt: time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC),
+		Company: &customer.CompanyDetails{
+			LegalName: "Old Legal",
+		},
+	}
+	repository := &fakeRepository{byID: existing}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, func() time.Time { return fixedNow })
+
+	expectedUpdatedAt := existing.UpdatedAt
+	updated, err := service.UpdateCompany(context.Background(), testActor, id, companyID, customer.UpdateCompanyInput{
+		Email:             "new@example.com",
+		LegalName:         "New Legal",
+		CountryCode:       "RU",
+		ExpectedUpdatedAt: expectedUpdatedAt,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "New Legal", updated.Name)
+	assert.Equal(t, "new@example.com", updated.Email)
+	assert.Equal(t, "RU", updated.Company.CountryCode)
+	assert.Equal(t, fixedNow, updated.UpdatedAt)
+	assert.Equal(t, expectedUpdatedAt, repository.lastUpdateExpected)
+
+	require.Len(t, transactor.audit.entries, 1)
+	entry := transactor.audit.entries[0]
+	assert.Equal(t, audit.ActionCustomerUpdated, entry.Action)
+	assert.Contains(t, string(entry.Changes), `"email"`)
+	assert.Contains(t, string(entry.Changes), `"old@example.com"`)
+}
+
+func TestServiceUpdateSkipsAuditWhenNothingChanged(t *testing.T) {
+	t.Parallel()
+
+	id := uuid.New()
+	companyID := uuid.New()
+	existing := &customer.Customer{
+		ID:        id,
+		CompanyID: companyID,
+		Kind:      customer.KindCompany,
+		Name:      "Acme",
+		Email:     "buyer@example.com",
+		State:     customer.StateActive,
+		Company: &customer.CompanyDetails{
+			LegalName:   "Acme Ltd",
+			CountryCode: "RU",
+		},
+	}
+	repository := &fakeRepository{byID: existing}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
+
+	_, err := service.UpdateCompany(context.Background(), testActor, id, companyID, customer.UpdateCompanyInput{
+		Name:        "Acme",
+		Email:       "buyer@example.com",
+		LegalName:   "Acme Ltd",
+		CountryCode: "RU",
+	})
+	require.NoError(t, err)
+	assert.Empty(t, transactor.audit.entries)
+}
+
+func TestServiceUpdateIndividual(t *testing.T) {
+	t.Parallel()
+
+	id := uuid.New()
+	companyID := uuid.New()
+	fixedNow := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	existing := &customer.Customer{
+		ID:        id,
+		CompanyID: companyID,
+		Kind:      customer.KindIndividual,
+		Name:      "Ivan Petrov",
+		State:     customer.StateActive,
+		UpdatedAt: fixedNow,
+		Individual: &customer.IndividualDetails{
+			FirstName: "Ivan",
+			LastName:  "Petrov",
+		},
+	}
+	repository := &fakeRepository{byID: existing}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
+
+	updated, err := service.UpdateIndividual(context.Background(), testActor, id, companyID, customer.UpdateIndividualInput{
+		FirstName:         "Ivan",
+		LastName:          "Sidorov",
+		ExpectedUpdatedAt: fixedNow,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "Ivan Sidorov", updated.Name)
+	assert.Equal(t, fixedNow, repository.lastUpdateExpected)
+	assert.Len(t, transactor.audit.entries, 1)
+}
+
+func TestServiceUpdatePropagatesNotFound(t *testing.T) {
+	t.Parallel()
+
+	repository := &fakeRepository{byIDErr: customer.ErrNotFound}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
+
+	_, err := service.UpdateCompany(context.Background(), testActor, uuid.New(), uuid.New(), customer.UpdateCompanyInput{
+		LegalName: "Acme",
+	})
+	require.ErrorIs(t, err, customer.ErrNotFound)
+	assert.Len(t, transactor.audit.entries, 0)
 }
 
 func TestServiceGetByID(t *testing.T) {
@@ -209,7 +430,7 @@ func TestServiceGetByID(t *testing.T) {
 	companyID := uuid.New()
 	expected := &customer.Customer{ID: id, CompanyID: companyID, Name: "Acme"}
 	repository := &fakeRepository{byID: expected}
-	service := customer.NewService(repository, nil)
+	service := newTestService(newTestTransactor(repository), nil)
 
 	found, err := service.GetByID(context.Background(), id, companyID)
 	require.NoError(t, err)
@@ -223,7 +444,7 @@ func TestServiceListByBusinessLine(t *testing.T) {
 
 	expected := []customer.Customer{{ID: uuid.New(), Name: "Acme"}}
 	repository := &fakeRepository{list: expected}
-	service := customer.NewService(repository, nil)
+	service := newTestService(newTestTransactor(repository), nil)
 
 	customers, err := service.ListByBusinessLine(context.Background(), uuid.New(), uuid.New(), 10, 0)
 	require.NoError(t, err)
@@ -234,7 +455,7 @@ func TestServiceCountByBusinessLine(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeRepository{count: 42}
-	service := customer.NewService(repository, nil)
+	service := newTestService(newTestTransactor(repository), nil)
 
 	count, err := service.CountByBusinessLine(context.Background(), uuid.New(), uuid.New())
 	require.NoError(t, err)
@@ -245,7 +466,7 @@ func TestServiceCountByBusinessLinePropagatesError(t *testing.T) {
 	t.Parallel()
 
 	repository := &fakeRepository{countErr: customer.ErrNotFound}
-	service := customer.NewService(repository, nil)
+	service := newTestService(newTestTransactor(repository), nil)
 
 	_, err := service.CountByBusinessLine(context.Background(), uuid.New(), uuid.New())
 	require.ErrorIs(t, err, customer.ErrNotFound)
@@ -254,7 +475,7 @@ func TestServiceCountByBusinessLinePropagatesError(t *testing.T) {
 func TestServiceListByBusinessLineRejectsInvalidPagination(t *testing.T) {
 	t.Parallel()
 
-	service := customer.NewService(&fakeRepository{}, nil)
+	service := newTestService(newTestTransactor(nil), nil)
 
 	cases := []struct {
 		limit  int
@@ -273,7 +494,7 @@ func TestServiceListByBusinessLineRejectsInvalidPagination(t *testing.T) {
 	}
 }
 
-func TestServiceTransitionState(t *testing.T) {
+func TestServiceTransitionStateArchived(t *testing.T) {
 	t.Parallel()
 
 	fixedNow := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
@@ -282,9 +503,10 @@ func TestServiceTransitionState(t *testing.T) {
 	existing := &customer.Customer{ID: id, CompanyID: companyID, Name: "Acme", State: customer.StateActive}
 	updated := &customer.Customer{ID: id, CompanyID: companyID, Name: "Acme", State: customer.StateArchived, UpdatedAt: fixedNow}
 	repository := &fakeRepository{byID: existing, updated: updated}
-	service := customer.NewService(repository, func() time.Time { return fixedNow })
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, func() time.Time { return fixedNow })
 
-	result, err := service.TransitionState(context.Background(), id, companyID, customer.StateArchived)
+	result, err := service.TransitionState(context.Background(), testActor, id, companyID, customer.StateArchived)
 	require.NoError(t, err)
 	assert.Equal(t, updated, result)
 	assert.Equal(t, id, repository.lastUpdateID)
@@ -292,6 +514,31 @@ func TestServiceTransitionState(t *testing.T) {
 	assert.Equal(t, customer.StateActive, repository.lastFrom)
 	assert.Equal(t, customer.StateArchived, repository.lastTo)
 	assert.Equal(t, fixedNow, repository.lastUpdated)
+
+	require.Len(t, transactor.audit.entries, 1)
+	entry := transactor.audit.entries[0]
+	assert.Equal(t, audit.ActionCustomerArchived, entry.Action)
+	assert.Contains(t, string(entry.Changes), `"state"`)
+}
+
+func TestServiceTransitionStateRestore(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+	id := uuid.New()
+	companyID := uuid.New()
+	existing := &customer.Customer{ID: id, CompanyID: companyID, Name: "Acme", State: customer.StateArchived}
+	updated := &customer.Customer{ID: id, CompanyID: companyID, Name: "Acme", State: customer.StateActive, UpdatedAt: fixedNow}
+	repository := &fakeRepository{byID: existing, updated: updated}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, func() time.Time { return fixedNow })
+
+	result, err := service.TransitionState(context.Background(), testActor, id, companyID, customer.StateActive)
+	require.NoError(t, err)
+	assert.Equal(t, updated, result)
+
+	require.Len(t, transactor.audit.entries, 1)
+	assert.Equal(t, audit.ActionCustomerStateChanged, transactor.audit.entries[0].Action)
 }
 
 func TestServiceTransitionStateRejectsInvalidTransition(t *testing.T) {
@@ -299,9 +546,9 @@ func TestServiceTransitionStateRejectsInvalidTransition(t *testing.T) {
 
 	existing := &customer.Customer{ID: uuid.New(), State: customer.StateActive}
 	repository := &fakeRepository{byID: existing}
-	service := customer.NewService(repository, nil)
+	service := newTestService(newTestTransactor(repository), nil)
 
-	_, err := service.TransitionState(context.Background(), existing.ID, uuid.New(), customer.StateActive)
+	_, err := service.TransitionState(context.Background(), testActor, existing.ID, uuid.New(), customer.StateActive)
 	require.ErrorIs(t, err, customer.ErrInvalidTransition)
 	assert.Equal(t, uuid.Nil, repository.lastUpdateID)
 }
@@ -315,7 +562,7 @@ func TestServiceCreateBankAccount(t *testing.T) {
 	repository := &fakeRepository{
 		byID: &customer.Customer{ID: customerID, CompanyID: companyID},
 	}
-	service := customer.NewService(repository, func() time.Time { return fixedNow })
+	service := newTestService(newTestTransactor(repository), func() time.Time { return fixedNow })
 
 	created, err := service.CreateBankAccount(context.Background(), companyID, customerID, customer.CreateBankAccountInput{
 		BankName:      "Sberbank",
@@ -336,7 +583,7 @@ func TestServiceBankAccountRejectsForeignTenant(t *testing.T) {
 
 	companyID := uuid.New()
 	repository := &fakeRepository{byIDErr: customer.ErrNotFound}
-	service := customer.NewService(repository, nil)
+	service := newTestService(newTestTransactor(repository), nil)
 
 	_, err := service.CreateBankAccount(context.Background(), companyID, uuid.New(), customer.CreateBankAccountInput{
 		BankName:      "Sberbank",
@@ -376,7 +623,7 @@ func TestServiceCloseBankAccount(t *testing.T) {
 		accountByID:   existing,
 		closedAccount: closed,
 	}
-	service := customer.NewService(repository, func() time.Time { return fixedNow })
+	service := newTestService(newTestTransactor(repository), func() time.Time { return fixedNow })
 
 	result, err := service.CloseBankAccount(context.Background(), companyID, id, customerID)
 	require.NoError(t, err)
@@ -394,7 +641,7 @@ func TestServiceCloseBankAccountRejectsClosed(t *testing.T) {
 		byID:        &customer.Customer{ID: customerID, CompanyID: companyID},
 		accountByID: existing,
 	}
-	service := customer.NewService(repository, nil)
+	service := newTestService(newTestTransactor(repository), nil)
 
 	_, err := service.CloseBankAccount(context.Background(), companyID, existing.ID, customerID)
 	require.ErrorIs(t, err, customer.ErrInvalidBankAccountTransition)

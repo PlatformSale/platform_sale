@@ -15,6 +15,7 @@ var (
 	ErrInvalidState                 = errors.New("invalid customer state")
 	ErrInvalidTransition            = errors.New("invalid customer state transition")
 	ErrStateConflict                = errors.New("customer state changed concurrently")
+	ErrUpdateConflict               = errors.New("customer changed concurrently")
 	ErrEmailTaken                   = errors.New("customer email already taken")
 	ErrTaxIDTaken                   = errors.New("customer tax id already taken")
 	ErrInvalidPagination            = errors.New("invalid customer pagination")

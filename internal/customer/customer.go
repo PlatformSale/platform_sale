@@ -72,6 +72,133 @@ type CreateIndividualInput struct {
 	BirthDate      time.Time
 }
 
+type normalizedCompanyFields struct {
+	name               string
+	email              string
+	taxID              string
+	legalName          string
+	legalNameShort     string
+	registrationNumber string
+	countryCode        string
+}
+
+func normalizeCompanyFields(name, email, taxID, legalName, legalNameShort, registrationNumber, countryCode string) (normalizedCompanyFields, error) {
+	normalizedLegalName, err := NormalizeName(legalName)
+	if err != nil {
+		return normalizedCompanyFields{}, err
+	}
+
+	normalizedLegalNameShort, err := NormalizeOptionalName(legalNameShort)
+	if err != nil {
+		return normalizedCompanyFields{}, err
+	}
+
+	resolvedName, err := resolveCompanyName(name, normalizedLegalName, normalizedLegalNameShort)
+	if err != nil {
+		return normalizedCompanyFields{}, err
+	}
+
+	normalizedEmail, err := NormalizeOptionalEmail(email)
+	if err != nil {
+		return normalizedCompanyFields{}, err
+	}
+
+	normalizedTaxID, err := NormalizeTaxID(taxID)
+	if err != nil {
+		return normalizedCompanyFields{}, err
+	}
+
+	normalizedCountryCode, err := NormalizeCountryCode(countryCode)
+	if err != nil {
+		return normalizedCompanyFields{}, err
+	}
+
+	normalizedRegistrationNumber, err := NormalizeRegistrationNumber(registrationNumber)
+	if err != nil {
+		return normalizedCompanyFields{}, err
+	}
+
+	return normalizedCompanyFields{
+		name:               resolvedName,
+		email:              normalizedEmail,
+		taxID:              normalizedTaxID,
+		legalName:          normalizedLegalName,
+		legalNameShort:     normalizedLegalNameShort,
+		registrationNumber: normalizedRegistrationNumber,
+		countryCode:        normalizedCountryCode,
+	}, nil
+}
+
+func (f normalizedCompanyFields) details() *CompanyDetails {
+	return &CompanyDetails{
+		LegalName:          f.legalName,
+		LegalNameShort:     f.legalNameShort,
+		RegistrationNumber: f.registrationNumber,
+		CountryCode:        f.countryCode,
+	}
+}
+
+type normalizedIndividualFields struct {
+	name       string
+	email      string
+	taxID      string
+	firstName  string
+	lastName   string
+	middleName string
+	birthDate  time.Time
+}
+
+func normalizeIndividualFields(name, email, taxID, firstName, lastName, middleName string, birthDate time.Time) (normalizedIndividualFields, error) {
+	normalizedFirstName, err := NormalizeName(firstName)
+	if err != nil {
+		return normalizedIndividualFields{}, err
+	}
+
+	normalizedLastName, err := NormalizeName(lastName)
+	if err != nil {
+		return normalizedIndividualFields{}, err
+	}
+
+	normalizedMiddleName, err := NormalizeOptionalName(middleName)
+	if err != nil {
+		return normalizedIndividualFields{}, err
+	}
+
+	resolvedName, err := resolveIndividualName(name, normalizedFirstName, normalizedMiddleName, normalizedLastName)
+	if err != nil {
+		return normalizedIndividualFields{}, err
+	}
+
+	normalizedEmail, err := NormalizeOptionalEmail(email)
+	if err != nil {
+		return normalizedIndividualFields{}, err
+	}
+
+	normalizedTaxID, err := NormalizeTaxID(taxID)
+	if err != nil {
+		return normalizedIndividualFields{}, err
+	}
+
+	return normalizedIndividualFields{
+		name:       resolvedName,
+		email:      normalizedEmail,
+		taxID:      normalizedTaxID,
+		firstName:  normalizedFirstName,
+		lastName:   normalizedLastName,
+		middleName: normalizedMiddleName,
+		birthDate:  birthDate.UTC(),
+	}, nil
+}
+
+func (f normalizedIndividualFields) details() *IndividualDetails {
+	return &IndividualDetails{
+		FirstName:  f.firstName,
+		LastName:   f.lastName,
+		MiddleName: f.middleName,
+		BirthDate:  f.birthDate,
+	}
+}
+
 func NewCompanyCustomer(input CreateCompanyInput, now time.Time) (*Customer, error) {
 	if input.CompanyID == uuid.Nil {
 		return nil, fmt.Errorf("%w: must not be empty", ErrInvalidCompanyID)
@@ -80,37 +207,15 @@ func NewCompanyCustomer(input CreateCompanyInput, now time.Time) (*Customer, err
 		return nil, fmt.Errorf("%w: must not be empty", ErrInvalidBusinessLineID)
 	}
 
-	legalName, err := NormalizeName(input.LegalName)
-	if err != nil {
-		return nil, err
-	}
-
-	legalNameShort, err := NormalizeOptionalName(input.LegalNameShort)
-	if err != nil {
-		return nil, err
-	}
-
-	name, err := resolveCompanyName(input.Name, legalName, legalNameShort)
-	if err != nil {
-		return nil, err
-	}
-
-	email, err := NormalizeOptionalEmail(input.Email)
-	if err != nil {
-		return nil, err
-	}
-
-	taxID, err := NormalizeTaxID(input.TaxID)
-	if err != nil {
-		return nil, err
-	}
-
-	countryCode, err := NormalizeCountryCode(input.CountryCode)
-	if err != nil {
-		return nil, err
-	}
-
-	registrationNumber, err := NormalizeRegistrationNumber(input.RegistrationNumber)
+	fields, err := normalizeCompanyFields(
+		input.Name,
+		input.Email,
+		input.TaxID,
+		input.LegalName,
+		input.LegalNameShort,
+		input.RegistrationNumber,
+		input.CountryCode,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -121,18 +226,13 @@ func NewCompanyCustomer(input CreateCompanyInput, now time.Time) (*Customer, err
 		CompanyID:      input.CompanyID,
 		BusinessLineID: input.BusinessLineID,
 		Kind:           KindCompany,
-		Name:           name,
-		Email:          email,
-		TaxID:          taxID,
+		Name:           fields.name,
+		Email:          fields.email,
+		TaxID:          fields.taxID,
 		State:          StateActive,
 		CreatedAt:      now,
 		UpdatedAt:      now,
-		Company: &CompanyDetails{
-			LegalName:          legalName,
-			LegalNameShort:     legalNameShort,
-			RegistrationNumber: registrationNumber,
-			CountryCode:        countryCode,
-		},
+		Company:        fields.details(),
 	}, nil
 }
 
@@ -144,32 +244,15 @@ func NewIndividualCustomer(input CreateIndividualInput, now time.Time) (*Custome
 		return nil, fmt.Errorf("%w: must not be empty", ErrInvalidBusinessLineID)
 	}
 
-	firstName, err := NormalizeName(input.FirstName)
-	if err != nil {
-		return nil, err
-	}
-
-	lastName, err := NormalizeName(input.LastName)
-	if err != nil {
-		return nil, err
-	}
-
-	middleName, err := NormalizeOptionalName(input.MiddleName)
-	if err != nil {
-		return nil, err
-	}
-
-	name, err := resolveIndividualName(input.Name, firstName, middleName, lastName)
-	if err != nil {
-		return nil, err
-	}
-
-	email, err := NormalizeOptionalEmail(input.Email)
-	if err != nil {
-		return nil, err
-	}
-
-	taxID, err := NormalizeTaxID(input.TaxID)
+	fields, err := normalizeIndividualFields(
+		input.Name,
+		input.Email,
+		input.TaxID,
+		input.FirstName,
+		input.LastName,
+		input.MiddleName,
+		input.BirthDate,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -180,19 +263,90 @@ func NewIndividualCustomer(input CreateIndividualInput, now time.Time) (*Custome
 		CompanyID:      input.CompanyID,
 		BusinessLineID: input.BusinessLineID,
 		Kind:           KindIndividual,
-		Name:           name,
-		Email:          email,
-		TaxID:          taxID,
+		Name:           fields.name,
+		Email:          fields.email,
+		TaxID:          fields.taxID,
 		State:          StateActive,
 		CreatedAt:      now,
 		UpdatedAt:      now,
-		Individual: &IndividualDetails{
-			FirstName:  firstName,
-			LastName:   lastName,
-			MiddleName: middleName,
-			BirthDate:  input.BirthDate,
-		},
+		Individual:     fields.details(),
 	}, nil
+}
+
+type UpdateCompanyInput struct {
+	Name               string
+	Email              string
+	TaxID              string
+	LegalName          string
+	LegalNameShort     string
+	RegistrationNumber string
+	CountryCode        string
+	ExpectedUpdatedAt  time.Time
+}
+
+type UpdateIndividualInput struct {
+	Name              string
+	Email             string
+	TaxID             string
+	FirstName         string
+	LastName          string
+	MiddleName        string
+	BirthDate         time.Time
+	ExpectedUpdatedAt time.Time
+}
+
+func (c *Customer) ApplyCompanyUpdate(input UpdateCompanyInput, now time.Time) error {
+	if c.Kind != KindCompany {
+		return fmt.Errorf("%w: company update for %s", ErrInvalidKind, c.Kind)
+	}
+
+	fields, err := normalizeCompanyFields(
+		input.Name,
+		input.Email,
+		input.TaxID,
+		input.LegalName,
+		input.LegalNameShort,
+		input.RegistrationNumber,
+		input.CountryCode,
+	)
+	if err != nil {
+		return err
+	}
+
+	c.Name = fields.name
+	c.Email = fields.email
+	c.TaxID = fields.taxID
+	c.UpdatedAt = now.UTC()
+	c.Company = fields.details()
+
+	return nil
+}
+
+func (c *Customer) ApplyIndividualUpdate(input UpdateIndividualInput, now time.Time) error {
+	if c.Kind != KindIndividual {
+		return fmt.Errorf("%w: individual update for %s", ErrInvalidKind, c.Kind)
+	}
+
+	fields, err := normalizeIndividualFields(
+		input.Name,
+		input.Email,
+		input.TaxID,
+		input.FirstName,
+		input.LastName,
+		input.MiddleName,
+		input.BirthDate,
+	)
+	if err != nil {
+		return err
+	}
+
+	c.Name = fields.name
+	c.Email = fields.email
+	c.TaxID = fields.taxID
+	c.UpdatedAt = now.UTC()
+	c.Individual = fields.details()
+
+	return nil
 }
 
 func (c *Customer) Transition(next State) error {

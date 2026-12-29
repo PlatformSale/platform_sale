@@ -7,6 +7,7 @@ import {
   Descriptions,
   Popconfirm,
   Result,
+  Space,
   Spin,
   Tag,
   Typography,
@@ -21,6 +22,7 @@ import {
 import { useAuth } from '../auth/AuthProvider';
 import { useBusinessLine } from '../business/BusinessLineProvider';
 import { BankAccountsSection } from '../components/BankAccountsSection';
+import { EditCustomerDrawer } from '../components/EditCustomerDrawer';
 import { isUnauthorizedError } from '../lib/apiErrors';
 import { displayText, formatDateTime } from '../lib/format';
 
@@ -71,6 +73,7 @@ export function CustomerPage() {
   const [reloadNonce, setReloadNonce] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [transitioning, setTransitioning] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
 
   useEffect(() => {
     if (!customerId) {
@@ -116,6 +119,16 @@ export function CustomerPage() {
       active = false;
     };
   }, [customerId, reloadNonce, navigate, signOut]);
+
+  const reload = () => setReloadNonce((value) => value + 1);
+  const handleUpdated = (updated?: Customer) => {
+    if (updated) {
+      setCustomer(updated);
+      return;
+    }
+
+    reload();
+  };
 
   const handleTransition = async () => {
     if (!customer) {
@@ -238,16 +251,19 @@ export function CustomerPage() {
             <Tag color={isActive ? 'green' : 'default'}>{STATE_LABELS[customer.state] ?? customer.state}</Tag>
           </div>
         </div>
-        <Popconfirm
-          title={transitionTitle}
-          okText={transitionLabel}
-          cancelText="Cancel"
-          onConfirm={() => void handleTransition()}
-        >
-          <Button aria-label={transitionLabel} danger={isActive} loading={transitioning}>
-            {transitionLabel}
-          </Button>
-        </Popconfirm>
+        <Space>
+          <Button onClick={() => setEditOpen(true)}>Edit</Button>
+          <Popconfirm
+            title={transitionTitle}
+            okText={transitionLabel}
+            cancelText="Cancel"
+            onConfirm={() => void handleTransition()}
+          >
+            <Button aria-label={transitionLabel} danger={isActive} loading={transitioning}>
+              {transitionLabel}
+            </Button>
+          </Popconfirm>
+        </Space>
       </div>
 
       {actionError && <Alert type="error" showIcon title={actionError} className="page-alert" />}
@@ -268,6 +284,13 @@ export function CustomerPage() {
       </div>
 
       <BankAccountsSection customerId={customer.id} />
+
+      <EditCustomerDrawer
+        open={editOpen}
+        customer={customer}
+        onClose={() => setEditOpen(false)}
+        onUpdated={handleUpdated}
+      />
     </>
   );
 }

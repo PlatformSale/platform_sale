@@ -12,14 +12,19 @@ const (
 	EntityTypeCompany      = "company"
 	EntityTypeUser         = "user"
 	EntityTypeBusinessLine = "business_line"
+	EntityTypeCustomer     = "customer"
 )
 
 const (
-	ActionCompanyCreated      = "company.created"
-	ActionCompanyStateChanged = "company.state_changed"
-	ActionUserCreated         = "user.created"
-	ActionUserStateChanged    = "user.state_changed"
-	ActionBusinessLineCreated = "business_line.created"
+	ActionCompanyCreated       = "company.created"
+	ActionCompanyStateChanged  = "company.state_changed"
+	ActionUserCreated          = "user.created"
+	ActionUserStateChanged     = "user.state_changed"
+	ActionBusinessLineCreated  = "business_line.created"
+	ActionCustomerCreated      = "customer.created"
+	ActionCustomerUpdated      = "customer.updated"
+	ActionCustomerArchived     = "customer.archived"
+	ActionCustomerStateChanged = "customer.state_changed"
 )
 
 type Changes json.RawMessage

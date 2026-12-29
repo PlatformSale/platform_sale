@@ -383,6 +383,181 @@ func TestRepositoryUpdateState(t *testing.T) {
 	require.ErrorIs(t, err, customer.ErrNotFound)
 }
 
+func TestRepositoryUpdateCompany(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	updatedAt := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+
+	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "7701234567")
+
+	updated, err := customer.NewCompanyCustomer(customer.CreateCompanyInput{
+		CompanyID:          tn.company.ID,
+		BusinessLineID:     tn.businessLine.ID,
+		Name:               "Acme Updated",
+		Email:              "billing@acme.test",
+		LegalName:          "Acme Updated Ltd",
+		RegistrationNumber: "1234567890",
+		CountryCode:        "RU",
+	}, updatedAt)
+	require.NoError(t, err)
+	updated.ID = created.ID
+
+	saved, err := repository.Update(ctx, updated, created.UpdatedAt)
+	require.NoError(t, err)
+	assert.Equal(t, created.ID, saved.ID)
+	assert.Equal(t, "Acme Updated", saved.Name)
+	assert.Equal(t, "billing@acme.test", saved.Email)
+	assert.True(t, updatedAt.Equal(saved.UpdatedAt))
+	require.NotNil(t, saved.Company)
+	assert.Equal(t, "Acme Updated Ltd", saved.Company.LegalName)
+	assert.Equal(t, "RU", saved.Company.CountryCode)
+
+	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Acme Updated", found.Name)
+	require.NotNil(t, found.Company)
+	assert.Equal(t, "Acme Updated Ltd", found.Company.LegalName)
+}
+
+func TestRepositoryCreateRollsBackBaseRowOnDetailError(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	c, err := customer.NewCompanyCustomer(customer.CreateCompanyInput{
+		CompanyID:      tn.company.ID,
+		BusinessLineID: tn.businessLine.ID,
+		Name:           "Acme",
+		LegalName:      "Acme Ltd",
+	}, now)
+	require.NoError(t, err)
+	c.Company = nil
+
+	_, err = repository.Create(ctx, c)
+	require.ErrorIs(t, err, customer.ErrInvalidKind)
+
+	var count int
+	err = pool.QueryRow(ctx, "SELECT COUNT(*) FROM customers WHERE company_id = $1", tn.company.ID).Scan(&count)
+	require.NoError(t, err)
+	assert.Equal(t, 0, count)
+}
+
+func TestRepositoryUpdateRollsBackBaseRowOnDetailError(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	broken := *created
+	broken.Name = "Should Not Persist"
+	broken.Kind = customer.KindIndividual
+	broken.Individual = nil
+	broken.UpdatedAt = created.UpdatedAt.Add(time.Hour)
+
+	_, err := repository.Update(ctx, &broken, created.UpdatedAt)
+	require.ErrorIs(t, err, customer.ErrInvalidKind)
+
+	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	require.NoError(t, err)
+	assert.Equal(t, created.Name, found.Name)
+	assert.True(t, created.UpdatedAt.Equal(found.UpdatedAt))
+}
+
+func TestRepositoryUpdateCompanyWithFractionalTimestamp(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
+
+	created, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "buyer@example.com", "", now))
+	require.NoError(t, err)
+	require.Equal(t, 123456000, created.UpdatedAt.Nanosecond())
+
+	updated := *created
+	updated.Name = "Acme Updated"
+	updated.UpdatedAt = created.UpdatedAt.Add(time.Hour)
+
+	saved, err := repository.Update(ctx, &updated, created.UpdatedAt)
+	require.NoError(t, err)
+	assert.True(t, updated.UpdatedAt.Equal(saved.UpdatedAt))
+}
+
+func TestRepositoryUpdateIndividual(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	birthDate := time.Date(1990, 5, 1, 0, 0, 0, 0, time.UTC)
+
+	c, err := customer.NewIndividualCustomer(customer.CreateIndividualInput{
+		CompanyID:      tn.company.ID,
+		BusinessLineID: tn.businessLine.ID,
+		Email:          "person@example.com",
+		FirstName:      "Ivan",
+		LastName:       "Petrov",
+	}, now)
+	require.NoError(t, err)
+	created, err := repository.Create(ctx, c)
+	require.NoError(t, err)
+
+	updated, err := customer.NewIndividualCustomer(customer.CreateIndividualInput{
+		CompanyID:      tn.company.ID,
+		BusinessLineID: tn.businessLine.ID,
+		Email:          "person@example.com",
+		FirstName:      "Petr",
+		LastName:       "Ivanov",
+		MiddleName:     "Petrovich",
+		BirthDate:      birthDate,
+	}, now)
+	require.NoError(t, err)
+	updated.ID = created.ID
+
+	saved, err := repository.Update(ctx, updated, created.UpdatedAt)
+	require.NoError(t, err)
+	require.NotNil(t, saved.Individual)
+	assert.Equal(t, "Petr", saved.Individual.FirstName)
+	assert.Equal(t, "Ivanov", saved.Individual.LastName)
+	assert.Equal(t, "Petrovich", saved.Individual.MiddleName)
+	assert.Equal(t, birthDate, saved.Individual.BirthDate)
+}
+
+func TestRepositoryUpdateRejectsStaleVersion(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	first := *created
+	first.Name = "First"
+	first.UpdatedAt = created.UpdatedAt.Add(time.Hour)
+	saved, err := repository.Update(ctx, &first, created.UpdatedAt)
+	require.NoError(t, err)
+
+	second := *saved
+	second.Name = "Second"
+	second.UpdatedAt = saved.UpdatedAt.Add(time.Hour)
+	_, err = repository.Update(ctx, &second, created.UpdatedAt)
+	require.ErrorIs(t, err, customer.ErrUpdateConflict)
+}
+
+func TestRepositoryUpdateRejectsForeignCompany(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	other := seedTenant(t, ctx, pool, "two")
+
+	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	updated := *created
+	updated.CompanyID = other.company.ID
+	updated.Name = "Acme Updated"
+
+	_, err := repository.Update(ctx, &updated, created.UpdatedAt)
+	require.ErrorIs(t, err, customer.ErrNotFound)
+}
+
 func TestRepositoryBankAccountLifecycle(t *testing.T) {
 	repository, pool := setupRepository(t)
 	ctx := t.Context()
