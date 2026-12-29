@@ -61,11 +61,11 @@ func (f *fakeRepository) Create(_ context.Context, c *customer.Customer) (*custo
 }
 
 func (f *fakeRepository) Update(_ context.Context, c *customer.Customer, expectedUpdatedAt *time.Time) (*customer.Customer, error) {
+	f.lastUpdateExpected = expectedUpdatedAt
 	if f.updateErr != nil {
 		return nil, f.updateErr
 	}
 
-	f.lastUpdateExpected = expectedUpdatedAt
 	updated := *c
 	f.updatedCustomer = &updated
 	return &updated, nil
@@ -393,6 +393,73 @@ func TestServiceUpdateSkipsAuditWhenNothingChanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, existing, updated)
 	assert.Nil(t, repository.lastUpdateExpected)
+	assert.Empty(t, transactor.audit.entries)
+}
+
+func TestServiceUpdateCompanyNoOpWithExpectedVersionChecksConflict(t *testing.T) {
+	t.Parallel()
+
+	id := uuid.New()
+	companyID := uuid.New()
+	existing := &customer.Customer{
+		ID:        id,
+		CompanyID: companyID,
+		Kind:      customer.KindCompany,
+		Name:      "Acme",
+		Email:     "buyer@example.com",
+		State:     customer.StateActive,
+		Company: &customer.CompanyDetails{
+			LegalName:   "Acme Ltd",
+			CountryCode: "RU",
+		},
+	}
+	repository := &fakeRepository{byID: existing, updateErr: customer.ErrUpdateConflict}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
+
+	expected := existing.UpdatedAt
+	_, err := service.UpdateCompany(context.Background(), testActor, id, companyID, customer.UpdateCompanyInput{
+		Email:             stringPtr("buyer@example.com"),
+		LegalName:         stringPtr("Acme Ltd"),
+		ExpectedUpdatedAt: &expected,
+	})
+	require.ErrorIs(t, err, customer.ErrUpdateConflict)
+	require.NotNil(t, repository.lastUpdateExpected)
+	assert.Equal(t, expected, *repository.lastUpdateExpected)
+	assert.Empty(t, transactor.audit.entries)
+}
+
+func TestServiceUpdateCompanyNoOpWithMatchingVersionSucceedsWithoutAudit(t *testing.T) {
+	t.Parallel()
+
+	id := uuid.New()
+	companyID := uuid.New()
+	lastUpdated := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	existing := &customer.Customer{
+		ID:        id,
+		CompanyID: companyID,
+		Kind:      customer.KindCompany,
+		Name:      "Acme",
+		Email:     "buyer@example.com",
+		State:     customer.StateActive,
+		UpdatedAt: lastUpdated,
+		Company: &customer.CompanyDetails{
+			LegalName: "Acme Ltd",
+		},
+	}
+	repository := &fakeRepository{byID: existing}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
+
+	expected := lastUpdated
+	updated, err := service.UpdateCompany(context.Background(), testActor, id, companyID, customer.UpdateCompanyInput{
+		Email:             stringPtr("buyer@example.com"),
+		ExpectedUpdatedAt: &expected,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, lastUpdated, updated.UpdatedAt)
+	require.NotNil(t, repository.lastUpdateExpected)
+	assert.Equal(t, expected, *repository.lastUpdateExpected)
 	assert.Empty(t, transactor.audit.entries)
 }
 
@@ -826,6 +893,76 @@ func TestServiceUpdateBankAccountSkipsUpdateWhenNothingChanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, lastUpdated, updated.UpdatedAt)
 	assert.Nil(t, repository.lastUpdateAccount)
+	assert.Empty(t, transactor.audit.entries)
+}
+
+func TestServiceUpdateBankAccountNoOpWithExpectedVersionChecksConflict(t *testing.T) {
+	t.Parallel()
+
+	companyID := uuid.New()
+	customerID := uuid.New()
+	id := uuid.New()
+	lastUpdated := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	existing := &customer.BankAccount{
+		ID:            id,
+		CustomerID:    customerID,
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+		State:         customer.BankAccountStateActive,
+		UpdatedAt:     lastUpdated,
+	}
+	repository := &fakeRepository{
+		byID:             &customer.Customer{ID: customerID, CompanyID: companyID},
+		accountByID:      existing,
+		updateAccountErr: customer.ErrBankAccountUpdateConflict,
+	}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
+
+	expected := lastUpdated
+	_, err := service.UpdateBankAccount(context.Background(), testActor, companyID, id, customerID, customer.UpdateBankAccountInput{
+		BankName:          stringPtr("Sberbank"),
+		ExpectedUpdatedAt: &expected,
+	})
+	require.ErrorIs(t, err, customer.ErrBankAccountUpdateConflict)
+	require.NotNil(t, repository.lastUpdateAccountExpected)
+	assert.Equal(t, expected, *repository.lastUpdateAccountExpected)
+	assert.Empty(t, transactor.audit.entries)
+}
+
+func TestServiceUpdateBankAccountNoOpWithMatchingVersionSucceedsWithoutAudit(t *testing.T) {
+	t.Parallel()
+
+	companyID := uuid.New()
+	customerID := uuid.New()
+	id := uuid.New()
+	lastUpdated := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	existing := &customer.BankAccount{
+		ID:            id,
+		CustomerID:    customerID,
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+		State:         customer.BankAccountStateActive,
+		UpdatedAt:     lastUpdated,
+	}
+	repository := &fakeRepository{
+		byID:        &customer.Customer{ID: customerID, CompanyID: companyID},
+		accountByID: existing,
+	}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
+
+	expected := lastUpdated
+	updated, err := service.UpdateBankAccount(context.Background(), testActor, companyID, id, customerID, customer.UpdateBankAccountInput{
+		BankName:          stringPtr("Sberbank"),
+		ExpectedUpdatedAt: &expected,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, lastUpdated, updated.UpdatedAt)
+	require.NotNil(t, repository.lastUpdateAccountExpected)
+	assert.Equal(t, expected, *repository.lastUpdateAccountExpected)
 	assert.Empty(t, transactor.audit.entries)
 }
 

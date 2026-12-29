@@ -112,7 +112,7 @@ func (s *Service) UpdateCompany(ctx context.Context, actor audit.Actor, id, comp
 		if err := current.ApplyCompanyUpdate(input, s.now()); err != nil {
 			return err
 		}
-		if *current == before {
+		if *current == before && input.ExpectedUpdatedAt == nil {
 			updated = current
 			return nil
 		}
@@ -149,7 +149,7 @@ func (s *Service) UpdateIndividual(ctx context.Context, actor audit.Actor, id, c
 		if err := current.ApplyIndividualUpdate(input, s.now()); err != nil {
 			return err
 		}
-		if *current == before {
+		if *current == before && input.ExpectedUpdatedAt == nil {
 			updated = current
 			return nil
 		}
@@ -289,7 +289,7 @@ func (s *Service) UpdateBankAccount(ctx context.Context, actor audit.Actor, comp
 		if err := current.ApplyUpdate(input, s.now()); err != nil {
 			return err
 		}
-		if *current == before {
+		if *current == before && input.ExpectedUpdatedAt == nil {
 			updated = current
 			return nil
 		}
