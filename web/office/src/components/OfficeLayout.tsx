@@ -46,7 +46,7 @@ function OfficeLayoutShell() {
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
-  const selectedMenuKey = location.pathname.startsWith('/customers') ? '/customers' : '';
+  const selectedMenuKey = ['/customers', '/audit'].find((key) => location.pathname.startsWith(key)) ?? '';
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -87,7 +87,10 @@ function OfficeLayoutShell() {
           <Menu
             mode="inline"
             selectedKeys={selectedMenuKey ? [selectedMenuKey] : []}
-            items={[{ key: '/customers', label: 'Customers' }]}
+            items={[
+              { key: '/customers', label: 'Customers' },
+              { key: '/audit', label: 'Audit' },
+            ]}
             onClick={({ key }) => navigate(key)}
           />
         </Sider>
