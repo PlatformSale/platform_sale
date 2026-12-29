@@ -651,7 +651,7 @@ func toBankAccountResponse(a *customer.BankAccount) bankAccountResponse {
 }
 
 func formatRFC3339UTC(value time.Time) string {
-	return value.UTC().Format(time.RFC3339)
+	return value.UTC().Format(time.RFC3339Nano)
 }
 
 func formatOptionalTime(value time.Time) *string {

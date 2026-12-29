@@ -420,6 +420,25 @@ func TestRepositoryUpdateCompany(t *testing.T) {
 	assert.Equal(t, "Acme Updated Ltd", found.Company.LegalName)
 }
 
+func TestRepositoryUpdateCompanyWithFractionalTimestamp(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
+
+	created, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "buyer@example.com", "", now))
+	require.NoError(t, err)
+	require.Equal(t, 123456000, created.UpdatedAt.Nanosecond())
+
+	updated := *created
+	updated.Name = "Acme Updated"
+	updated.UpdatedAt = created.UpdatedAt.Add(time.Hour)
+
+	saved, err := repository.Update(ctx, &updated, created.UpdatedAt)
+	require.NoError(t, err)
+	assert.True(t, updated.UpdatedAt.Equal(saved.UpdatedAt))
+}
+
 func TestRepositoryUpdateIndividual(t *testing.T) {
 	repository, pool := setupRepository(t)
 	ctx := t.Context()

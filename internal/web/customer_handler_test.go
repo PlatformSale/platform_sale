@@ -935,6 +935,25 @@ func TestCustomerHandlerUpdate(t *testing.T) {
 		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), env.service.updateIndividualInput.ExpectedUpdatedAt)
 	})
 
+	t.Run("preserves fractional timestamp precision", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		updated := sampleCustomer()
+		updated.UpdatedAt = time.Date(2026, 12, 28, 12, 0, 0, 123456000, time.UTC)
+		env.service.updateCompanyRes = updated
+
+		body := `{
+			"expected_updated_at":"2026-12-28T12:00:00.123456Z",
+			"company":{"legal_name":"Acme"}
+		}`
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+updated.ID.String(), body, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 123456000, time.UTC), env.service.updateCompanyInput.ExpectedUpdatedAt)
+		assert.Contains(t, rec.Body.String(), `"updated_at":"2026-12-28T12:00:00.123456Z"`)
+	})
+
 	t.Run("requires both details kinds", func(t *testing.T) {
 		t.Parallel()
 
