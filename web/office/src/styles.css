@@ -154,3 +154,24 @@ body {
   display: inline-block;
   margin-bottom: 8px;
 }
+
+.audit-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.audit-change-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.audit-change-value {
+  display: inline-block;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
