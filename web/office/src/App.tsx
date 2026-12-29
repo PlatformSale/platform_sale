@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router';
 import { RequireAuth } from './auth/RequireAuth';
 import { OfficeLayout } from './components/OfficeLayout';
 import { AuditPage } from './pages/AuditPage';
+import { BusinessLinesPage } from './pages/BusinessLinesPage';
 import { CustomerPage } from './pages/CustomerPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { LoginPage } from './pages/LoginPage';
@@ -18,6 +19,8 @@ export function AppRoutes() {
           <Route path="/customers" element={<CustomersPage />} />
           <Route path="/customers/:customerId" element={<CustomerPage />} />
           <Route path="/audit" element={<AuditPage />} />
+          <Route path="/settings" element={<Navigate to="/settings/business-lines" replace />} />
+          <Route path="/settings/business-lines" element={<BusinessLinesPage />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

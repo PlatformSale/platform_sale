@@ -11,9 +11,15 @@ const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
 
 function BusinessLineSelector() {
-  const { lines, selectedLine, selectLine, loading, error, reload } = useBusinessLine();
+  const { activeLines, selectedLine, selectLine, loading, error, reload } = useBusinessLine();
 
-  const placeholder = loading ? 'Loading business lines...' : error ? 'Business lines unavailable' : 'Select business line';
+  const placeholder = loading
+    ? 'Loading business lines...'
+    : error
+      ? 'Business lines unavailable'
+      : activeLines.length === 0
+        ? 'No active business lines'
+        : 'Select business line';
 
   return (
     <Space size="small">
@@ -21,10 +27,10 @@ function BusinessLineSelector() {
         aria-label="Business line"
         className="business-line-select"
         value={selectedLine?.id}
-        options={lines.map((line) => ({ value: line.id, label: line.name }))}
+        options={activeLines.map((line) => ({ value: line.id, label: line.name }))}
         onChange={selectLine}
         loading={loading}
-        disabled={loading || lines.length === 0}
+        disabled={loading || activeLines.length === 0}
         placeholder={placeholder}
       />
       {error && (
@@ -46,7 +52,10 @@ function OfficeLayoutShell() {
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
-  const selectedMenuKey = ['/customers', '/audit'].find((key) => location.pathname.startsWith(key)) ?? '';
+  const selectedMenuKey =
+    ['/customers', '/audit', '/settings/business-lines'].find((key) =>
+      location.pathname.startsWith(key),
+    ) ?? '';
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -87,9 +96,15 @@ function OfficeLayoutShell() {
           <Menu
             mode="inline"
             selectedKeys={selectedMenuKey ? [selectedMenuKey] : []}
+            defaultOpenKeys={location.pathname.startsWith('/settings') ? ['settings'] : []}
             items={[
               { key: '/customers', label: 'Customers' },
               { key: '/audit', label: 'Audit' },
+              {
+                key: 'settings',
+                label: 'Settings',
+                children: [{ key: '/settings/business-lines', label: 'Business Lines' }],
+              },
             ]}
             onClick={({ key }) => navigate(key)}
           />

@@ -35,6 +35,20 @@ func NewBusinessLine(companyID uuid.UUID, name string, now time.Time) (*Business
 	}, nil
 }
 
+func (l *BusinessLine) Rename(rawName string, now time.Time) error {
+	normalizedName, err := NormalizeBusinessLineName(rawName)
+	if err != nil {
+		return err
+	}
+	if normalizedName == l.Name {
+		return nil
+	}
+
+	l.Name = normalizedName
+	l.UpdatedAt = now.UTC()
+	return nil
+}
+
 func (l *BusinessLine) Transition(next BusinessLineState) error {
 	nextState, err := l.State.Transition(next)
 	if err != nil {

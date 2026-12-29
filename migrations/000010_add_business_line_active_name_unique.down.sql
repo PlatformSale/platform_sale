@@ -1,0 +1,1 @@
+DROP INDEX business_lines_company_active_name_key;

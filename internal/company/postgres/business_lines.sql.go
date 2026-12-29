@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createBusinessLine = `-- name: CreateBusinessLine :one
@@ -54,6 +55,31 @@ WHERE id = $1
 
 func (q *Queries) GetBusinessLineByID(ctx context.Context, id uuid.UUID) (BusinessLine, error) {
 	row := q.db.QueryRow(ctx, getBusinessLineByID, id)
+	var i BusinessLine
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.Name,
+		&i.State,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getBusinessLineByIDForCompany = `-- name: GetBusinessLineByIDForCompany :one
+SELECT id, company_id, name, state, created_at, updated_at
+FROM business_lines
+WHERE id = $1 AND company_id = $2
+`
+
+type GetBusinessLineByIDForCompanyParams struct {
+	ID        uuid.UUID
+	CompanyID uuid.UUID
+}
+
+func (q *Queries) GetBusinessLineByIDForCompany(ctx context.Context, arg GetBusinessLineByIDForCompanyParams) (BusinessLine, error) {
+	row := q.db.QueryRow(ctx, getBusinessLineByIDForCompany, arg.ID, arg.CompanyID)
 	var i BusinessLine
 	err := row.Scan(
 		&i.ID,
@@ -120,6 +146,71 @@ func (q *Queries) ListBusinessLinesByCompany(ctx context.Context, companyID uuid
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockActiveBusinessLinesByCompany = `-- name: LockActiveBusinessLinesByCompany :many
+SELECT id
+FROM business_lines
+WHERE company_id = $1 AND state = 'active'
+ORDER BY id
+FOR UPDATE
+`
+
+func (q *Queries) LockActiveBusinessLinesByCompany(ctx context.Context, companyID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockActiveBusinessLinesByCompany, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateBusinessLineName = `-- name: UpdateBusinessLineName :one
+UPDATE business_lines
+SET name = $1, updated_at = $2
+WHERE id = $3
+  AND company_id = $4
+  AND ($5::timestamptz IS NULL OR updated_at = $5)
+RETURNING id, company_id, name, state, created_at, updated_at
+`
+
+type UpdateBusinessLineNameParams struct {
+	Name              string
+	UpdatedAt         time.Time
+	ID                uuid.UUID
+	CompanyID         uuid.UUID
+	ExpectedUpdatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) UpdateBusinessLineName(ctx context.Context, arg UpdateBusinessLineNameParams) (BusinessLine, error) {
+	row := q.db.QueryRow(ctx, updateBusinessLineName,
+		arg.Name,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.CompanyID,
+		arg.ExpectedUpdatedAt,
+	)
+	var i BusinessLine
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.Name,
+		&i.State,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateBusinessLineState = `-- name: UpdateBusinessLineState :one

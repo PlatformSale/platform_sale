@@ -59,3 +59,47 @@ func TestNewBusinessLine(t *testing.T) {
 		}
 	})
 }
+
+func TestBusinessLineRename(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.FixedZone("UTC+3", 3*60*60))
+	createdAt := now.Add(-time.Hour)
+
+	t.Run("normalizes name and updates timestamp", func(t *testing.T) {
+		t.Parallel()
+
+		l, err := company.NewBusinessLine(uuid.New(), "Main", createdAt)
+		require.NoError(t, err)
+
+		require.NoError(t, l.Rename("  Retail  ", now))
+		assert.Equal(t, "Retail", l.Name)
+		assert.Equal(t, now.UTC(), l.UpdatedAt)
+		assert.Equal(t, createdAt.UTC(), l.CreatedAt)
+	})
+
+	t.Run("rejects invalid names", func(t *testing.T) {
+		t.Parallel()
+
+		l, err := company.NewBusinessLine(uuid.New(), "Main", createdAt)
+		require.NoError(t, err)
+
+		for _, name := range []string{"", "   ", strings.Repeat("a", company.MaxNameLength+1), "bad\nname"} {
+			err := l.Rename(name, now)
+			require.ErrorIs(t, err, company.ErrInvalidBusinessLineName, "name %q", name)
+		}
+		assert.Equal(t, "Main", l.Name)
+		assert.Equal(t, createdAt.UTC(), l.UpdatedAt)
+	})
+
+	t.Run("keeps timestamp for unchanged name", func(t *testing.T) {
+		t.Parallel()
+
+		l, err := company.NewBusinessLine(uuid.New(), "Main", createdAt)
+		require.NoError(t, err)
+
+		require.NoError(t, l.Rename("  Main  ", now))
+		assert.Equal(t, "Main", l.Name)
+		assert.Equal(t, createdAt.UTC(), l.UpdatedAt)
+	})
+}
