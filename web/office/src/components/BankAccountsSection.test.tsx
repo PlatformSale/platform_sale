@@ -20,12 +20,14 @@ vi.mock('../api/auth', () => ({
 vi.mock('../api/customers', () => ({
   listBankAccounts: vi.fn(),
   createBankAccount: vi.fn(),
+  updateBankAccount: vi.fn(),
   closeBankAccount: vi.fn(),
 }));
 
 const mockedGetMe = vi.mocked(authApi.getMe);
 const mockedListBankAccounts = vi.mocked(customersApi.listBankAccounts);
 const mockedCreateBankAccount = vi.mocked(customersApi.createBankAccount);
+const mockedUpdateBankAccount = vi.mocked(customersApi.updateBankAccount);
 const mockedCloseBankAccount = vi.mocked(customersApi.closeBankAccount);
 
 function makeAccount(overrides: Partial<BankAccount> = {}): BankAccount {
@@ -69,7 +71,7 @@ describe('BankAccountsSection', () => {
     mockedGetMe.mockResolvedValue({ user: { id: 'user-1', email: 'user@example.com' } });
   });
 
-  it('renders accounts and offers closing only for active accounts', async () => {
+  it('renders accounts and offers editing and closing only for active accounts', async () => {
     mockedListBankAccounts.mockResolvedValue({
       bank_accounts: [
         makeAccount(),
@@ -80,6 +82,7 @@ describe('BankAccountsSection', () => {
 
     expect(await screen.findByText('Main account')).toBeInTheDocument();
     expect(screen.getByText('Closed account')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(1);
   });
 
@@ -132,6 +135,80 @@ describe('BankAccountsSection', () => {
     await waitFor(() => expect(mockedCloseBankAccount).toHaveBeenCalledWith('c-1', 'ba-1'));
     expect(await screen.findByText('Closed')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+  });
+
+  it('edits an active account and updates the row', async () => {
+    mockedListBankAccounts.mockResolvedValue({ bank_accounts: [makeAccount()] });
+    mockedUpdateBankAccount.mockResolvedValue({
+      bank_account: makeAccount({ label: 'Updated account', bank_name: 'Updated Bank' }),
+    });
+    const user = userEvent.setup();
+    renderSection();
+
+    await screen.findByText('Main account');
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+
+    const labelInput = await screen.findByLabelText('Label');
+    expect(labelInput).toHaveValue('Main account');
+    await user.clear(labelInput);
+    await user.type(labelInput, 'Updated account');
+    const bankNameInput = screen.getByLabelText('Bank name');
+    await user.clear(bankNameInput);
+    await user.type(bankNameInput, 'Updated Bank');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(mockedUpdateBankAccount).toHaveBeenCalledWith('c-1', 'ba-1', {
+        label: 'Updated account',
+        bank_name: 'Updated Bank',
+        bank_identifier: '',
+        account_number: '1234567890',
+        iban: '',
+        correspondent_account: '',
+        currency_code: 'USD',
+        expected_updated_at: '2026-12-28T12:00:00Z',
+      }),
+    );
+    expect(await screen.findByText('Updated account')).toBeInTheDocument();
+    expect(screen.getByText('Updated Bank')).toBeInTheDocument();
+  });
+
+  it('reloads accounts after an edit conflict', async () => {
+    mockedListBankAccounts
+      .mockResolvedValueOnce({ bank_accounts: [makeAccount()] })
+      .mockResolvedValueOnce({ bank_accounts: [makeAccount({ label: 'Latest account' })] });
+    mockedUpdateBankAccount.mockRejectedValue(new ApiError(409, 'conflict'));
+    const user = userEvent.setup();
+    renderSection();
+
+    await screen.findByText('Main account');
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(await screen.findByRole('button', { name: 'Save' }));
+
+    expect(
+      await screen.findByText('The bank account was changed by another user. The list has been reloaded.'),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(mockedListBankAccounts).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Latest account')).toBeInTheDocument();
+  });
+
+  it('reloads accounts when editing a closed account', async () => {
+    mockedListBankAccounts
+      .mockResolvedValueOnce({ bank_accounts: [makeAccount()] })
+      .mockResolvedValueOnce({ bank_accounts: [makeAccount({ state: 'closed', valid_to: '2026-12-29T12:00:00Z' })] });
+    mockedUpdateBankAccount.mockRejectedValue(new ApiError(422, 'invalid_bank_account_state'));
+    const user = userEvent.setup();
+    renderSection();
+
+    await screen.findByText('Main account');
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(await screen.findByRole('button', { name: 'Save' }));
+
+    expect(
+      await screen.findByText('The bank account state changed. The list has been reloaded.'),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(mockedListBankAccounts).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Closed')).toBeInTheDocument();
   });
 
   it('reloads accounts after a close conflict', async () => {

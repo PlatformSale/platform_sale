@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
@@ -31,9 +32,10 @@ type CustomerService interface {
 	ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]customer.Customer, error)
 	CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error)
 	TransitionState(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, next customer.State) (*customer.Customer, error)
-	CreateBankAccount(ctx context.Context, companyID, customerID uuid.UUID, input customer.CreateBankAccountInput) (*customer.BankAccount, error)
+	CreateBankAccount(ctx context.Context, actor audit.Actor, companyID, customerID uuid.UUID, input customer.CreateBankAccountInput) (*customer.BankAccount, error)
 	ListBankAccounts(ctx context.Context, companyID, customerID uuid.UUID) ([]customer.BankAccount, error)
-	CloseBankAccount(ctx context.Context, companyID, id, customerID uuid.UUID) (*customer.BankAccount, error)
+	UpdateBankAccount(ctx context.Context, actor audit.Actor, companyID, id, customerID uuid.UUID, input customer.UpdateBankAccountInput) (*customer.BankAccount, error)
+	CloseBankAccount(ctx context.Context, actor audit.Actor, companyID, id, customerID uuid.UUID) (*customer.BankAccount, error)
 }
 
 type CustomerHandler struct {
@@ -71,6 +73,7 @@ func (h *CustomerHandler) RegisterRoutes(
 	group.PATCH("/:id/state", h.updateState)
 	group.GET("/:id/bank-accounts", h.listBankAccounts)
 	group.POST("/:id/bank-accounts", h.createBankAccount)
+	group.PATCH("/:id/bank-accounts/:accountID", h.updateBankAccount)
 	group.POST("/:id/bank-accounts/:accountID/close", h.closeBankAccount)
 
 	return nil
@@ -145,12 +148,26 @@ type updateCustomerStateRequest struct {
 }
 
 type updateCustomerRequest struct {
-	Name              string                          `json:"name"`
-	Email             string                          `json:"email"`
-	TaxID             string                          `json:"tax_id"`
-	ExpectedUpdatedAt string                          `json:"expected_updated_at"`
-	Company           *createCompanyDetailsRequest    `json:"company"`
-	Individual        *createIndividualDetailsRequest `json:"individual"`
+	Name              optionalStringField             `json:"name"`
+	Email             optionalStringField             `json:"email"`
+	TaxID             optionalStringField             `json:"tax_id"`
+	ExpectedUpdatedAt *string                         `json:"expected_updated_at"`
+	Company           *updateCompanyDetailsRequest    `json:"company"`
+	Individual        *updateIndividualDetailsRequest `json:"individual"`
+}
+
+type updateCompanyDetailsRequest struct {
+	LegalName          optionalStringField `json:"legal_name"`
+	LegalNameShort     optionalStringField `json:"legal_name_short"`
+	RegistrationNumber optionalStringField `json:"registration_number"`
+	CountryCode        optionalStringField `json:"country_code"`
+}
+
+type updateIndividualDetailsRequest struct {
+	FirstName  optionalStringField `json:"first_name"`
+	LastName   optionalStringField `json:"last_name"`
+	MiddleName optionalStringField `json:"middle_name"`
+	BirthDate  optionalStringField `json:"birth_date"`
 }
 
 type createBankAccountRequest struct {
@@ -161,6 +178,47 @@ type createBankAccountRequest struct {
 	IBAN                 string `json:"iban"`
 	CorrespondentAccount string `json:"correspondent_account"`
 	CurrencyCode         string `json:"currency_code"`
+}
+
+type optionalStringField struct {
+	Present bool
+	Value   string
+}
+
+func (f *optionalStringField) UnmarshalJSON(data []byte) error {
+	f.Present = true
+	if string(data) == "null" {
+		f.Value = ""
+		return nil
+	}
+
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+
+	f.Value = value
+	return nil
+}
+
+func (f optionalStringField) pointer() *string {
+	if !f.Present {
+		return nil
+	}
+
+	value := f.Value
+	return &value
+}
+
+type updateBankAccountRequest struct {
+	Label                optionalStringField `json:"label"`
+	BankName             optionalStringField `json:"bank_name"`
+	BankIdentifier       optionalStringField `json:"bank_identifier"`
+	AccountNumber        optionalStringField `json:"account_number"`
+	IBAN                 optionalStringField `json:"iban"`
+	CorrespondentAccount optionalStringField `json:"correspondent_account"`
+	CurrencyCode         optionalStringField `json:"currency_code"`
+	ExpectedUpdatedAt    *string             `json:"expected_updated_at"`
 }
 
 type bankAccountResponse struct {
@@ -335,10 +393,25 @@ func (h *CustomerHandler) update(c *gin.Context) {
 		return
 	}
 
-	expectedUpdatedAt, parseErr := time.Parse(time.RFC3339Nano, req.ExpectedUpdatedAt)
-	if parseErr != nil || expectedUpdatedAt.IsZero() {
-		abortJSON(c, http.StatusBadRequest, "invalid_request")
-		return
+	var expectedUpdatedAt *time.Time
+	if req.ExpectedUpdatedAt != nil {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, *req.ExpectedUpdatedAt)
+		if parseErr != nil || parsed.IsZero() {
+			abortJSON(c, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		parsed = parsed.UTC()
+		expectedUpdatedAt = &parsed
+	}
+
+	var birthDate *time.Time
+	if req.Individual != nil {
+		parsed, ok := parseUpdateBirthDate(req.Individual.BirthDate)
+		if !ok {
+			abortJSON(c, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		birthDate = parsed
 	}
 
 	var updated *customer.Customer
@@ -346,41 +419,22 @@ func (h *CustomerHandler) update(c *gin.Context) {
 
 	switch {
 	case req.Company != nil:
-		updated, err = h.service.UpdateCompany(c.Request.Context(), actor, id, tenant.ID, customer.UpdateCompanyInput{
-			Name:               req.Name,
-			Email:              req.Email,
-			TaxID:              req.TaxID,
-			LegalName:          req.Company.LegalName,
-			LegalNameShort:     req.Company.LegalNameShort,
-			RegistrationNumber: req.Company.RegistrationNumber,
-			CountryCode:        req.Company.CountryCode,
-			ExpectedUpdatedAt:  expectedUpdatedAt,
-		})
+		updated, err = h.service.UpdateCompany(c.Request.Context(), actor, id, tenant.ID, buildUpdateCompanyInput(req, expectedUpdatedAt))
 	case req.Individual != nil:
-		var birthDate time.Time
-		if req.Individual.BirthDate != nil && *req.Individual.BirthDate != "" {
-			parsed, parseErr := time.Parse(birthDateFormat, *req.Individual.BirthDate)
-			if parseErr != nil {
-				abortJSON(c, http.StatusBadRequest, "invalid_request")
-				return
-			}
-
-			birthDate = parsed.UTC()
-		}
-
-		updated, err = h.service.UpdateIndividual(c.Request.Context(), actor, id, tenant.ID, customer.UpdateIndividualInput{
-			Name:              req.Name,
-			Email:             req.Email,
-			TaxID:             req.TaxID,
-			FirstName:         req.Individual.FirstName,
-			LastName:          req.Individual.LastName,
-			MiddleName:        req.Individual.MiddleName,
-			BirthDate:         birthDate,
-			ExpectedUpdatedAt: expectedUpdatedAt,
-		})
+		updated, err = h.service.UpdateIndividual(c.Request.Context(), actor, id, tenant.ID, buildUpdateIndividualInput(req, birthDate, expectedUpdatedAt))
 	default:
-		abortJSON(c, http.StatusBadRequest, "invalid_request")
-		return
+		var found *customer.Customer
+		found, err = h.service.GetByID(c.Request.Context(), id, tenant.ID)
+		if err == nil {
+			switch found.Kind {
+			case customer.KindCompany:
+				updated, err = h.service.UpdateCompany(c.Request.Context(), actor, id, tenant.ID, buildUpdateCompanyInput(req, expectedUpdatedAt))
+			case customer.KindIndividual:
+				updated, err = h.service.UpdateIndividual(c.Request.Context(), actor, id, tenant.ID, buildUpdateIndividualInput(req, birthDate, expectedUpdatedAt))
+			default:
+				err = customer.ErrInvalidKind
+			}
+		}
 	}
 	if err != nil {
 		writeCustomerError(c, err)
@@ -388,6 +442,58 @@ func (h *CustomerHandler) update(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"customer": toCustomerResponse(updated)})
+}
+
+func buildUpdateCompanyInput(req updateCustomerRequest, expectedUpdatedAt *time.Time) customer.UpdateCompanyInput {
+	input := customer.UpdateCompanyInput{
+		Name:              req.Name.pointer(),
+		Email:             req.Email.pointer(),
+		TaxID:             req.TaxID.pointer(),
+		ExpectedUpdatedAt: expectedUpdatedAt,
+	}
+	if req.Company != nil {
+		input.LegalName = req.Company.LegalName.pointer()
+		input.LegalNameShort = req.Company.LegalNameShort.pointer()
+		input.RegistrationNumber = req.Company.RegistrationNumber.pointer()
+		input.CountryCode = req.Company.CountryCode.pointer()
+	}
+
+	return input
+}
+
+func buildUpdateIndividualInput(req updateCustomerRequest, birthDate *time.Time, expectedUpdatedAt *time.Time) customer.UpdateIndividualInput {
+	input := customer.UpdateIndividualInput{
+		Name:              req.Name.pointer(),
+		Email:             req.Email.pointer(),
+		TaxID:             req.TaxID.pointer(),
+		BirthDate:         birthDate,
+		ExpectedUpdatedAt: expectedUpdatedAt,
+	}
+	if req.Individual != nil {
+		input.FirstName = req.Individual.FirstName.pointer()
+		input.LastName = req.Individual.LastName.pointer()
+		input.MiddleName = req.Individual.MiddleName.pointer()
+	}
+
+	return input
+}
+
+func parseUpdateBirthDate(field optionalStringField) (*time.Time, bool) {
+	if !field.Present {
+		return nil, true
+	}
+	if field.Value == "" {
+		zero := time.Time{}
+		return &zero, true
+	}
+
+	parsed, err := time.Parse(birthDateFormat, field.Value)
+	if err != nil {
+		return nil, false
+	}
+
+	parsed = parsed.UTC()
+	return &parsed, true
 }
 
 func (h *CustomerHandler) get(c *gin.Context) {
@@ -475,6 +581,11 @@ func (h *CustomerHandler) createBankAccount(c *gin.Context) {
 		return
 	}
 
+	actor, ok := actorFromSession(c, "create bank account")
+	if !ok {
+		return
+	}
+
 	customerID, ok := parseRequiredUUID(c.Param("id"))
 	if !ok {
 		abortJSON(c, http.StatusBadRequest, "invalid_request")
@@ -487,7 +598,7 @@ func (h *CustomerHandler) createBankAccount(c *gin.Context) {
 		return
 	}
 
-	created, err := h.service.CreateBankAccount(c.Request.Context(), tenant.ID, customerID, customer.CreateBankAccountInput{
+	created, err := h.service.CreateBankAccount(c.Request.Context(), actor, tenant.ID, customerID, customer.CreateBankAccountInput{
 		Label:                req.Label,
 		BankName:             req.BankName,
 		BankIdentifier:       req.BankIdentifier,
@@ -504,8 +615,13 @@ func (h *CustomerHandler) createBankAccount(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"bank_account": toBankAccountResponse(created)})
 }
 
-func (h *CustomerHandler) closeBankAccount(c *gin.Context) {
-	tenant, ok := tenantOrInternalError(c, "close bank account")
+func (h *CustomerHandler) updateBankAccount(c *gin.Context) {
+	tenant, ok := tenantOrInternalError(c, "update bank account")
+	if !ok {
+		return
+	}
+
+	actor, ok := actorFromSession(c, "update bank account")
 	if !ok {
 		return
 	}
@@ -522,7 +638,65 @@ func (h *CustomerHandler) closeBankAccount(c *gin.Context) {
 		return
 	}
 
-	closed, err := h.service.CloseBankAccount(c.Request.Context(), tenant.ID, accountID, customerID)
+	var req updateBankAccountRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abortJSON(c, http.StatusBadRequest, "invalid_request")
+		return
+	}
+
+	var expectedUpdatedAt *time.Time
+	if req.ExpectedUpdatedAt != nil {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, *req.ExpectedUpdatedAt)
+		if parseErr != nil || parsed.IsZero() {
+			abortJSON(c, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		parsed = parsed.UTC()
+		expectedUpdatedAt = &parsed
+	}
+
+	updated, err := h.service.UpdateBankAccount(c.Request.Context(), actor, tenant.ID, accountID, customerID, customer.UpdateBankAccountInput{
+		Label:                req.Label.pointer(),
+		BankName:             req.BankName.pointer(),
+		BankIdentifier:       req.BankIdentifier.pointer(),
+		AccountNumber:        req.AccountNumber.pointer(),
+		IBAN:                 req.IBAN.pointer(),
+		CorrespondentAccount: req.CorrespondentAccount.pointer(),
+		CurrencyCode:         req.CurrencyCode.pointer(),
+		ExpectedUpdatedAt:    expectedUpdatedAt,
+	})
+	if err != nil {
+		writeCustomerError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"bank_account": toBankAccountResponse(updated)})
+}
+
+func (h *CustomerHandler) closeBankAccount(c *gin.Context) {
+	tenant, ok := tenantOrInternalError(c, "close bank account")
+	if !ok {
+		return
+	}
+
+	actor, ok := actorFromSession(c, "close bank account")
+	if !ok {
+		return
+	}
+
+	customerID, ok := parseRequiredUUID(c.Param("id"))
+	if !ok {
+		abortJSON(c, http.StatusBadRequest, "invalid_request")
+		return
+	}
+
+	accountID, ok := parseRequiredUUID(c.Param("accountID"))
+	if !ok {
+		abortJSON(c, http.StatusBadRequest, "invalid_request")
+		return
+	}
+
+	closed, err := h.service.CloseBankAccount(c.Request.Context(), actor, tenant.ID, accountID, customerID)
 	if err != nil {
 		writeCustomerError(c, err)
 		return
@@ -685,6 +859,8 @@ func writeCustomerError(c *gin.Context, err error) {
 	case errors.Is(err, customer.ErrStateConflict):
 		abortJSON(c, http.StatusConflict, "state_conflict")
 	case errors.Is(err, customer.ErrUpdateConflict):
+		abortJSON(c, http.StatusConflict, "conflict")
+	case errors.Is(err, customer.ErrBankAccountUpdateConflict):
 		abortJSON(c, http.StatusConflict, "conflict")
 	case errors.Is(err, customer.ErrBankAccountStateConflict):
 		abortJSON(c, http.StatusConflict, "bank_account_state_conflict")

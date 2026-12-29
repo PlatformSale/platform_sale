@@ -8,6 +8,7 @@ import {
   listBankAccounts,
   listCustomers,
   transitionCustomerState,
+  updateBankAccount,
 } from './customers';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -112,6 +113,22 @@ describe('customers API', () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/office/customers/c-1/bank-accounts');
     expect(init.method).toBe('POST');
+    expect(init.body).toBe(JSON.stringify(payload));
+  });
+
+  it('updates a bank account', async () => {
+    const payload = {
+      label: 'Updated',
+      expected_updated_at: '2026-12-28T12:00:00Z',
+    };
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ bank_account: { id: 'ba-1', label: 'Updated' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await updateBankAccount('c-1', 'ba-1', payload);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/office/customers/c-1/bank-accounts/ba-1');
+    expect(init.method).toBe('PATCH');
     expect(init.body).toBe(JSON.stringify(payload));
   });
 

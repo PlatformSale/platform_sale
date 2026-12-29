@@ -158,6 +158,10 @@ func companyCustomerInLine(t *testing.T, companyID, businessLineID uuid.UUID, em
 	return c
 }
 
+func timePointer(value time.Time) *time.Time {
+	return &value
+}
+
 func createCompanyCustomer(t *testing.T, ctx context.Context, repository *customerpostgres.Repository, tn tenant, email, taxID string) *customer.Customer {
 	t.Helper()
 
@@ -403,7 +407,7 @@ func TestRepositoryUpdateCompany(t *testing.T) {
 	require.NoError(t, err)
 	updated.ID = created.ID
 
-	saved, err := repository.Update(ctx, updated, created.UpdatedAt)
+	saved, err := repository.Update(ctx, updated, timePointer(created.UpdatedAt))
 	require.NoError(t, err)
 	assert.Equal(t, created.ID, saved.ID)
 	assert.Equal(t, "Acme Updated", saved.Name)
@@ -456,7 +460,7 @@ func TestRepositoryUpdateRollsBackBaseRowOnDetailError(t *testing.T) {
 	broken.Individual = nil
 	broken.UpdatedAt = created.UpdatedAt.Add(time.Hour)
 
-	_, err := repository.Update(ctx, &broken, created.UpdatedAt)
+	_, err := repository.Update(ctx, &broken, timePointer(created.UpdatedAt))
 	require.ErrorIs(t, err, customer.ErrInvalidKind)
 
 	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
@@ -479,7 +483,7 @@ func TestRepositoryUpdateCompanyWithFractionalTimestamp(t *testing.T) {
 	updated.Name = "Acme Updated"
 	updated.UpdatedAt = created.UpdatedAt.Add(time.Hour)
 
-	saved, err := repository.Update(ctx, &updated, created.UpdatedAt)
+	saved, err := repository.Update(ctx, &updated, timePointer(created.UpdatedAt))
 	require.NoError(t, err)
 	assert.True(t, updated.UpdatedAt.Equal(saved.UpdatedAt))
 }
@@ -514,7 +518,7 @@ func TestRepositoryUpdateIndividual(t *testing.T) {
 	require.NoError(t, err)
 	updated.ID = created.ID
 
-	saved, err := repository.Update(ctx, updated, created.UpdatedAt)
+	saved, err := repository.Update(ctx, updated, timePointer(created.UpdatedAt))
 	require.NoError(t, err)
 	require.NotNil(t, saved.Individual)
 	assert.Equal(t, "Petr", saved.Individual.FirstName)
@@ -532,14 +536,22 @@ func TestRepositoryUpdateRejectsStaleVersion(t *testing.T) {
 	first := *created
 	first.Name = "First"
 	first.UpdatedAt = created.UpdatedAt.Add(time.Hour)
-	saved, err := repository.Update(ctx, &first, created.UpdatedAt)
+	saved, err := repository.Update(ctx, &first, timePointer(created.UpdatedAt))
 	require.NoError(t, err)
 
 	second := *saved
 	second.Name = "Second"
 	second.UpdatedAt = saved.UpdatedAt.Add(time.Hour)
-	_, err = repository.Update(ctx, &second, created.UpdatedAt)
+	_, err = repository.Update(ctx, &second, timePointer(created.UpdatedAt))
 	require.ErrorIs(t, err, customer.ErrUpdateConflict)
+
+	third := *saved
+	third.Name = "Third"
+	third.UpdatedAt = saved.UpdatedAt.Add(time.Hour)
+	savedWithoutExpected, err := repository.Update(ctx, &third, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "Third", savedWithoutExpected.Name)
+	assert.True(t, third.UpdatedAt.Equal(savedWithoutExpected.UpdatedAt))
 }
 
 func TestRepositoryUpdateRejectsForeignCompany(t *testing.T) {
@@ -554,7 +566,7 @@ func TestRepositoryUpdateRejectsForeignCompany(t *testing.T) {
 	updated.CompanyID = other.company.ID
 	updated.Name = "Acme Updated"
 
-	_, err := repository.Update(ctx, &updated, created.UpdatedAt)
+	_, err := repository.Update(ctx, &updated, timePointer(created.UpdatedAt))
 	require.ErrorIs(t, err, customer.ErrNotFound)
 }
 
@@ -606,6 +618,80 @@ func TestRepositoryBankAccountLifecycle(t *testing.T) {
 
 	_, err = repository.GetBankAccountByID(ctx, tn.company.ID, uuid.New(), customerCreated.ID)
 	require.ErrorIs(t, err, customer.ErrBankAccountNotFound)
+}
+
+func TestRepositoryUpdateBankAccount(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
+
+	customerCreated := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	account, err := customer.NewBankAccount(customerCreated.ID, customer.CreateBankAccountInput{
+		Label:                "Main",
+		BankName:             "Sberbank",
+		BankIdentifier:       "044525225",
+		AccountNumber:        "40817810000000000000",
+		CorrespondentAccount: "30101810400000000225",
+		CurrencyCode:         "RUB",
+	}, now)
+	require.NoError(t, err)
+
+	created, err := repository.CreateBankAccount(ctx, tn.company.ID, account)
+	require.NoError(t, err)
+
+	label := "Updated"
+	iban := "ru66 0445 2522 5400 0000 0000"
+	updatedAt := created.UpdatedAt.Add(time.Hour)
+	before := *created
+	require.NoError(t, created.ApplyUpdate(customer.UpdateBankAccountInput{
+		Label: &label,
+		IBAN:  &iban,
+	}, updatedAt))
+
+	expected := before.UpdatedAt
+	saved, err := repository.UpdateBankAccount(ctx, tn.company.ID, created, &expected)
+	require.NoError(t, err)
+	assert.Equal(t, "Updated", saved.Label)
+	assert.Equal(t, "RU6604452522540000000000", saved.IBAN)
+	assert.Equal(t, "Sberbank", saved.BankName)
+	assert.True(t, updatedAt.Equal(saved.UpdatedAt))
+
+	stale := *saved
+	stale.Label = "Stale"
+	stale.UpdatedAt = saved.UpdatedAt.Add(time.Hour)
+	_, err = repository.UpdateBankAccount(ctx, tn.company.ID, &stale, &expected)
+	require.ErrorIs(t, err, customer.ErrBankAccountUpdateConflict)
+
+	noExpected := *saved
+	noExpected.Label = "No expected"
+	noExpected.UpdatedAt = saved.UpdatedAt.Add(time.Hour)
+	savedWithoutExpected, err := repository.UpdateBankAccount(ctx, tn.company.ID, &noExpected, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "No expected", savedWithoutExpected.Label)
+
+	_, err = repository.UpdateBankAccount(ctx, tn.company.ID, &stale, &expected)
+	require.ErrorIs(t, err, customer.ErrBankAccountUpdateConflict)
+
+	foreign := *savedWithoutExpected
+	foreign.Label = "Foreign"
+	foreign.UpdatedAt = savedWithoutExpected.UpdatedAt.Add(time.Hour)
+	_, err = repository.UpdateBankAccount(ctx, uuid.New(), &foreign, nil)
+	require.ErrorIs(t, err, customer.ErrBankAccountNotFound)
+
+	_, err = repository.UpdateBankAccount(ctx, tn.company.ID, &foreign, nil)
+	require.NoError(t, err)
+
+	closedAt := savedWithoutExpected.UpdatedAt.Add(2 * time.Hour)
+	_, err = repository.CloseBankAccount(ctx, tn.company.ID, created.ID, customerCreated.ID, closedAt)
+	require.NoError(t, err)
+
+	closedUpdate := foreign
+	closedUpdate.Label = "Closed update"
+	closedUpdate.UpdatedAt = closedAt.Add(time.Hour)
+	_, err = repository.UpdateBankAccount(ctx, tn.company.ID, &closedUpdate, nil)
+	require.ErrorIs(t, err, customer.ErrInvalidBankAccountState)
 }
 
 func TestRepositoryBankAccountsScopedByCompany(t *testing.T) {

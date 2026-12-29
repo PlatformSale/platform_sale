@@ -316,7 +316,8 @@ func (q *Queries) UpdateCompanyDetails(ctx context.Context, arg UpdateCompanyDet
 const updateCustomer = `-- name: UpdateCustomer :one
 UPDATE customers
 SET name = $1, email = $2, tax_id = $3, updated_at = $4
-WHERE id = $5 AND company_id = $6 AND updated_at = $7
+WHERE id = $5 AND company_id = $6
+  AND ($7::timestamptz IS NULL OR updated_at = $7::timestamptz)
 RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at
 `
 
@@ -327,7 +328,7 @@ type UpdateCustomerParams struct {
 	UpdatedAt         time.Time
 	ID                uuid.UUID
 	CompanyID         uuid.UUID
-	ExpectedUpdatedAt time.Time
+	ExpectedUpdatedAt pgtype.Timestamptz
 }
 
 func (q *Queries) UpdateCustomer(ctx context.Context, arg UpdateCustomerParams) (Customer, error) {

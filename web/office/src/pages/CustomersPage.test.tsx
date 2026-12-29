@@ -29,6 +29,7 @@ vi.mock('../api/customers', () => ({
   transitionCustomerState: vi.fn(),
   listBankAccounts: vi.fn(),
   createBankAccount: vi.fn(),
+  updateBankAccount: vi.fn(),
   closeBankAccount: vi.fn(),
 }));
 

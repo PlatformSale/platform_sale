@@ -261,3 +261,74 @@ func (q *Queries) ListBankAccountsByCustomer(ctx context.Context, arg ListBankAc
 	}
 	return items, nil
 }
+
+const updateBankAccount = `-- name: UpdateBankAccount :one
+UPDATE bank_accounts ba
+SET
+    label = $1,
+    bank_name = $2,
+    bank_identifier = $3,
+    account_number = $4,
+    iban = $5,
+    correspondent_account = $6,
+    currency_code = $7,
+    updated_at = $8
+FROM customers c
+WHERE ba.id = $9
+  AND ba.customer_id = $10
+  AND c.id = ba.customer_id
+  AND c.company_id = $11
+  AND ba.state = 'active'
+  AND ($12::timestamptz IS NULL OR ba.updated_at = $12::timestamptz)
+RETURNING ba.id, ba.customer_id, ba.label, ba.bank_name, ba.bank_identifier, ba.account_number, ba.iban, ba.correspondent_account, ba.currency_code, ba.state, ba.valid_from, ba.valid_to, ba.created_at, ba.updated_at
+`
+
+type UpdateBankAccountParams struct {
+	Label                pgtype.Text
+	BankName             string
+	BankIdentifier       pgtype.Text
+	AccountNumber        string
+	Iban                 pgtype.Text
+	CorrespondentAccount pgtype.Text
+	CurrencyCode         string
+	UpdatedAt            time.Time
+	ID                   uuid.UUID
+	CustomerID           uuid.UUID
+	CompanyID            uuid.UUID
+	ExpectedUpdatedAt    pgtype.Timestamptz
+}
+
+func (q *Queries) UpdateBankAccount(ctx context.Context, arg UpdateBankAccountParams) (BankAccount, error) {
+	row := q.db.QueryRow(ctx, updateBankAccount,
+		arg.Label,
+		arg.BankName,
+		arg.BankIdentifier,
+		arg.AccountNumber,
+		arg.Iban,
+		arg.CorrespondentAccount,
+		arg.CurrencyCode,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.CustomerID,
+		arg.CompanyID,
+		arg.ExpectedUpdatedAt,
+	)
+	var i BankAccount
+	err := row.Scan(
+		&i.ID,
+		&i.CustomerID,
+		&i.Label,
+		&i.BankName,
+		&i.BankIdentifier,
+		&i.AccountNumber,
+		&i.Iban,
+		&i.CorrespondentAccount,
+		&i.CurrencyCode,
+		&i.State,
+		&i.ValidFrom,
+		&i.ValidTo,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}

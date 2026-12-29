@@ -15,35 +15,38 @@ import (
 )
 
 type fakeRepository struct {
-	createdCustomer    *customer.Customer
-	createCustomerErr  error
-	updatedCustomer    *customer.Customer
-	updateErr          error
-	byID               *customer.Customer
-	byIDErr            error
-	lastGetID          uuid.UUID
-	lastGetCompanyID   uuid.UUID
-	list               []customer.Customer
-	listErr            error
-	count              int64
-	countErr           error
-	updated            *customer.Customer
-	updateStateErr     error
-	lastUpdateID       uuid.UUID
-	lastUpdateExpected time.Time
-	lastUpdateCompany  uuid.UUID
-	lastFrom           customer.State
-	lastTo             customer.State
-	lastUpdated        time.Time
-	createdAccount     *customer.BankAccount
-	createAccountErr   error
-	accountByID        *customer.BankAccount
-	accountByIDErr     error
-	accounts           []customer.BankAccount
-	accountsErr        error
-	closedAccount      *customer.BankAccount
-	closeErr           error
-	lastCloseValidTo   time.Time
+	createdCustomer           *customer.Customer
+	createCustomerErr         error
+	updatedCustomer           *customer.Customer
+	updateErr                 error
+	byID                      *customer.Customer
+	byIDErr                   error
+	lastGetID                 uuid.UUID
+	lastGetCompanyID          uuid.UUID
+	list                      []customer.Customer
+	listErr                   error
+	count                     int64
+	countErr                  error
+	updated                   *customer.Customer
+	updateStateErr            error
+	lastUpdateID              uuid.UUID
+	lastUpdateExpected        *time.Time
+	lastUpdateCompany         uuid.UUID
+	lastFrom                  customer.State
+	lastTo                    customer.State
+	lastUpdated               time.Time
+	createdAccount            *customer.BankAccount
+	createAccountErr          error
+	accountByID               *customer.BankAccount
+	accountByIDErr            error
+	accounts                  []customer.BankAccount
+	accountsErr               error
+	closedAccount             *customer.BankAccount
+	closeErr                  error
+	lastCloseValidTo          time.Time
+	updateAccountErr          error
+	lastUpdateAccount         *customer.BankAccount
+	lastUpdateAccountExpected *time.Time
 }
 
 func (f *fakeRepository) Create(_ context.Context, c *customer.Customer) (*customer.Customer, error) {
@@ -57,7 +60,7 @@ func (f *fakeRepository) Create(_ context.Context, c *customer.Customer) (*custo
 	return &created, nil
 }
 
-func (f *fakeRepository) Update(_ context.Context, c *customer.Customer, expectedUpdatedAt time.Time) (*customer.Customer, error) {
+func (f *fakeRepository) Update(_ context.Context, c *customer.Customer, expectedUpdatedAt *time.Time) (*customer.Customer, error) {
 	if f.updateErr != nil {
 		return nil, f.updateErr
 	}
@@ -134,6 +137,17 @@ func (f *fakeRepository) ListBankAccounts(_ context.Context, _, _ uuid.UUID) ([]
 	return f.accounts, nil
 }
 
+func (f *fakeRepository) UpdateBankAccount(_ context.Context, _ uuid.UUID, a *customer.BankAccount, expectedUpdatedAt *time.Time) (*customer.BankAccount, error) {
+	f.lastUpdateAccountExpected = expectedUpdatedAt
+	if f.updateAccountErr != nil {
+		return nil, f.updateAccountErr
+	}
+
+	updated := *a
+	f.lastUpdateAccount = &updated
+	return &updated, nil
+}
+
 func (f *fakeRepository) CloseBankAccount(_ context.Context, _, _, _ uuid.UUID, validTo time.Time) (*customer.BankAccount, error) {
 	f.lastCloseValidTo = validTo
 	if f.closeErr != nil {
@@ -195,6 +209,10 @@ func newTestTransactor(repository *fakeRepository) *fakeTransactor {
 }
 
 var testActor = audit.UserActor(uuid.New())
+
+func stringPtr(value string) *string {
+	return &value
+}
 
 func TestServiceCreateCompany(t *testing.T) {
 	t.Parallel()
@@ -324,18 +342,19 @@ func TestServiceUpdateCompany(t *testing.T) {
 
 	expectedUpdatedAt := existing.UpdatedAt
 	updated, err := service.UpdateCompany(context.Background(), testActor, id, companyID, customer.UpdateCompanyInput{
-		Email:             "new@example.com",
-		LegalName:         "New Legal",
-		CountryCode:       "RU",
-		ExpectedUpdatedAt: expectedUpdatedAt,
+		Email:             stringPtr("new@example.com"),
+		LegalName:         stringPtr("New Legal"),
+		CountryCode:       stringPtr("RU"),
+		ExpectedUpdatedAt: &expectedUpdatedAt,
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, "New Legal", updated.Name)
+	assert.Equal(t, "Old Name", updated.Name)
 	assert.Equal(t, "new@example.com", updated.Email)
 	assert.Equal(t, "RU", updated.Company.CountryCode)
 	assert.Equal(t, fixedNow, updated.UpdatedAt)
-	assert.Equal(t, expectedUpdatedAt, repository.lastUpdateExpected)
+	require.NotNil(t, repository.lastUpdateExpected)
+	assert.Equal(t, expectedUpdatedAt, *repository.lastUpdateExpected)
 
 	require.Len(t, transactor.audit.entries, 1)
 	entry := transactor.audit.entries[0]
@@ -365,13 +384,15 @@ func TestServiceUpdateSkipsAuditWhenNothingChanged(t *testing.T) {
 	transactor := newTestTransactor(repository)
 	service := newTestService(transactor, nil)
 
-	_, err := service.UpdateCompany(context.Background(), testActor, id, companyID, customer.UpdateCompanyInput{
-		Name:        "Acme",
-		Email:       "buyer@example.com",
-		LegalName:   "Acme Ltd",
-		CountryCode: "RU",
+	updated, err := service.UpdateCompany(context.Background(), testActor, id, companyID, customer.UpdateCompanyInput{
+		Name:        stringPtr("Acme"),
+		Email:       stringPtr("buyer@example.com"),
+		LegalName:   stringPtr("Acme Ltd"),
+		CountryCode: stringPtr("RU"),
 	})
 	require.NoError(t, err)
+	assert.Equal(t, existing, updated)
+	assert.Nil(t, repository.lastUpdateExpected)
 	assert.Empty(t, transactor.audit.entries)
 }
 
@@ -398,14 +419,16 @@ func TestServiceUpdateIndividual(t *testing.T) {
 	service := newTestService(transactor, nil)
 
 	updated, err := service.UpdateIndividual(context.Background(), testActor, id, companyID, customer.UpdateIndividualInput{
-		FirstName:         "Ivan",
-		LastName:          "Sidorov",
-		ExpectedUpdatedAt: fixedNow,
+		LastName:          stringPtr("Sidorov"),
+		ExpectedUpdatedAt: &fixedNow,
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, "Ivan Sidorov", updated.Name)
-	assert.Equal(t, fixedNow, repository.lastUpdateExpected)
+	assert.Equal(t, "Ivan Petrov", updated.Name)
+	assert.Equal(t, "Ivan", updated.Individual.FirstName)
+	assert.Equal(t, "Sidorov", updated.Individual.LastName)
+	require.NotNil(t, repository.lastUpdateExpected)
+	assert.Equal(t, fixedNow, *repository.lastUpdateExpected)
 	assert.Len(t, transactor.audit.entries, 1)
 }
 
@@ -417,7 +440,7 @@ func TestServiceUpdatePropagatesNotFound(t *testing.T) {
 	service := newTestService(transactor, nil)
 
 	_, err := service.UpdateCompany(context.Background(), testActor, uuid.New(), uuid.New(), customer.UpdateCompanyInput{
-		LegalName: "Acme",
+		LegalName: stringPtr("Acme"),
 	})
 	require.ErrorIs(t, err, customer.ErrNotFound)
 	assert.Len(t, transactor.audit.entries, 0)
@@ -562,9 +585,10 @@ func TestServiceCreateBankAccount(t *testing.T) {
 	repository := &fakeRepository{
 		byID: &customer.Customer{ID: customerID, CompanyID: companyID},
 	}
-	service := newTestService(newTestTransactor(repository), func() time.Time { return fixedNow })
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, func() time.Time { return fixedNow })
 
-	created, err := service.CreateBankAccount(context.Background(), companyID, customerID, customer.CreateBankAccountInput{
+	created, err := service.CreateBankAccount(context.Background(), testActor, companyID, customerID, customer.CreateBankAccountInput{
 		BankName:      "Sberbank",
 		AccountNumber: "40817810000000000000",
 		CurrencyCode:  "RUB",
@@ -576,6 +600,15 @@ func TestServiceCreateBankAccount(t *testing.T) {
 	assert.Equal(t, customer.BankAccountStateActive, created.State)
 	assert.Equal(t, fixedNow, created.ValidFrom)
 	assert.Equal(t, fixedNow, created.CreatedAt)
+
+	require.Len(t, transactor.audit.entries, 1)
+	entry := transactor.audit.entries[0]
+	assert.Equal(t, audit.ActionBankAccountCreated, entry.Action)
+	assert.Equal(t, audit.EntityTypeBankAccount, entry.EntityType)
+	assert.Equal(t, audit.EntityTypeCustomer, entry.RootEntityType)
+	assert.Equal(t, customerID, entry.RootEntityID)
+	assert.Equal(t, created.ID, entry.EntityID)
+	assert.Equal(t, testActor, entry.Actor)
 }
 
 func TestServiceBankAccountRejectsForeignTenant(t *testing.T) {
@@ -585,7 +618,7 @@ func TestServiceBankAccountRejectsForeignTenant(t *testing.T) {
 	repository := &fakeRepository{byIDErr: customer.ErrNotFound}
 	service := newTestService(newTestTransactor(repository), nil)
 
-	_, err := service.CreateBankAccount(context.Background(), companyID, uuid.New(), customer.CreateBankAccountInput{
+	_, err := service.CreateBankAccount(context.Background(), testActor, companyID, uuid.New(), customer.CreateBankAccountInput{
 		BankName:      "Sberbank",
 		AccountNumber: "40817810000000000000",
 		CurrencyCode:  "RUB",
@@ -623,12 +656,20 @@ func TestServiceCloseBankAccount(t *testing.T) {
 		accountByID:   existing,
 		closedAccount: closed,
 	}
-	service := newTestService(newTestTransactor(repository), func() time.Time { return fixedNow })
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, func() time.Time { return fixedNow })
 
-	result, err := service.CloseBankAccount(context.Background(), companyID, id, customerID)
+	result, err := service.CloseBankAccount(context.Background(), testActor, companyID, id, customerID)
 	require.NoError(t, err)
 	assert.Equal(t, closed, result)
 	assert.Equal(t, fixedNow, repository.lastCloseValidTo)
+
+	require.Len(t, transactor.audit.entries, 1)
+	entry := transactor.audit.entries[0]
+	assert.Equal(t, audit.ActionBankAccountClosed, entry.Action)
+	assert.Equal(t, audit.EntityTypeBankAccount, entry.EntityType)
+	assert.Equal(t, customerID, entry.RootEntityID)
+	assert.Equal(t, id, entry.EntityID)
 }
 
 func TestServiceCloseBankAccountRejectsClosed(t *testing.T) {
@@ -643,6 +684,177 @@ func TestServiceCloseBankAccountRejectsClosed(t *testing.T) {
 	}
 	service := newTestService(newTestTransactor(repository), nil)
 
-	_, err := service.CloseBankAccount(context.Background(), companyID, existing.ID, customerID)
+	_, err := service.CloseBankAccount(context.Background(), testActor, companyID, existing.ID, customerID)
 	require.ErrorIs(t, err, customer.ErrInvalidBankAccountTransition)
+}
+
+func TestServiceUpdateBankAccount(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	companyID := uuid.New()
+	customerID := uuid.New()
+	id := uuid.New()
+	lastUpdated := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	existing := &customer.BankAccount{
+		ID:            id,
+		CustomerID:    customerID,
+		Label:         "Main",
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+		State:         customer.BankAccountStateActive,
+		UpdatedAt:     lastUpdated,
+	}
+	repository := &fakeRepository{
+		byID:        &customer.Customer{ID: customerID, CompanyID: companyID},
+		accountByID: existing,
+	}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, func() time.Time { return fixedNow })
+
+	label := "Updated label"
+	currency := "usd"
+	updated, err := service.UpdateBankAccount(context.Background(), testActor, companyID, id, customerID, customer.UpdateBankAccountInput{
+		Label:             &label,
+		CurrencyCode:      &currency,
+		ExpectedUpdatedAt: &lastUpdated,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "Updated label", updated.Label)
+	assert.Equal(t, "Sberbank", updated.BankName)
+	assert.Equal(t, "USD", updated.CurrencyCode)
+	assert.Equal(t, fixedNow, updated.UpdatedAt)
+	require.NotNil(t, repository.lastUpdateAccountExpected)
+	assert.Equal(t, lastUpdated, *repository.lastUpdateAccountExpected)
+
+	require.Len(t, transactor.audit.entries, 1)
+	entry := transactor.audit.entries[0]
+	assert.Equal(t, audit.ActionBankAccountUpdated, entry.Action)
+	assert.Equal(t, audit.EntityTypeBankAccount, entry.EntityType)
+	assert.Equal(t, customerID, entry.RootEntityID)
+	assert.Equal(t, id, entry.EntityID)
+	assert.Contains(t, string(entry.Changes), `"label"`)
+	assert.Contains(t, string(entry.Changes), `"currency_code"`)
+	assert.NotContains(t, string(entry.Changes), `"bank_name"`)
+}
+
+func TestServiceUpdateBankAccountWithoutExpectedVersion(t *testing.T) {
+	t.Parallel()
+
+	companyID := uuid.New()
+	customerID := uuid.New()
+	id := uuid.New()
+	existing := &customer.BankAccount{
+		ID:            id,
+		CustomerID:    customerID,
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+		State:         customer.BankAccountStateActive,
+	}
+	repository := &fakeRepository{
+		byID:        &customer.Customer{ID: customerID, CompanyID: companyID},
+		accountByID: existing,
+	}
+	service := newTestService(newTestTransactor(repository), nil)
+
+	bankName := "Tinkoff"
+	_, err := service.UpdateBankAccount(context.Background(), testActor, companyID, id, customerID, customer.UpdateBankAccountInput{
+		BankName: &bankName,
+	})
+	require.NoError(t, err)
+	assert.Nil(t, repository.lastUpdateAccountExpected)
+}
+
+func TestServiceUpdateBankAccountRejectsClosed(t *testing.T) {
+	t.Parallel()
+
+	companyID := uuid.New()
+	customerID := uuid.New()
+	id := uuid.New()
+	existing := &customer.BankAccount{
+		ID:            id,
+		CustomerID:    customerID,
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+		State:         customer.BankAccountStateClosed,
+	}
+	repository := &fakeRepository{
+		byID:        &customer.Customer{ID: customerID, CompanyID: companyID},
+		accountByID: existing,
+	}
+	service := newTestService(newTestTransactor(repository), nil)
+
+	label := "Updated"
+	_, err := service.UpdateBankAccount(context.Background(), testActor, companyID, id, customerID, customer.UpdateBankAccountInput{
+		Label: &label,
+	})
+	require.ErrorIs(t, err, customer.ErrInvalidBankAccountState)
+	assert.Nil(t, repository.lastUpdateAccount)
+}
+
+func TestServiceUpdateBankAccountSkipsUpdateWhenNothingChanged(t *testing.T) {
+	t.Parallel()
+
+	companyID := uuid.New()
+	customerID := uuid.New()
+	id := uuid.New()
+	lastUpdated := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	existing := &customer.BankAccount{
+		ID:            id,
+		CustomerID:    customerID,
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+		State:         customer.BankAccountStateActive,
+		UpdatedAt:     lastUpdated,
+	}
+	repository := &fakeRepository{
+		byID:        &customer.Customer{ID: customerID, CompanyID: companyID},
+		accountByID: existing,
+	}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, func() time.Time { return lastUpdated.Add(time.Hour) })
+
+	bankName := "Sberbank"
+	updated, err := service.UpdateBankAccount(context.Background(), testActor, companyID, id, customerID, customer.UpdateBankAccountInput{
+		BankName: &bankName,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, lastUpdated, updated.UpdatedAt)
+	assert.Nil(t, repository.lastUpdateAccount)
+	assert.Empty(t, transactor.audit.entries)
+}
+
+func TestServiceUpdateBankAccountPropagatesRepositoryError(t *testing.T) {
+	t.Parallel()
+
+	companyID := uuid.New()
+	customerID := uuid.New()
+	id := uuid.New()
+	existing := &customer.BankAccount{
+		ID:            id,
+		CustomerID:    customerID,
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+		State:         customer.BankAccountStateActive,
+	}
+	repository := &fakeRepository{
+		byID:             &customer.Customer{ID: customerID, CompanyID: companyID},
+		accountByID:      existing,
+		updateAccountErr: customer.ErrBankAccountUpdateConflict,
+	}
+	transactor := newTestTransactor(repository)
+	service := newTestService(transactor, nil)
+
+	bankName := "Tinkoff"
+	_, err := service.UpdateBankAccount(context.Background(), testActor, companyID, id, customerID, customer.UpdateBankAccountInput{
+		BankName: &bankName,
+	})
+	require.ErrorIs(t, err, customer.ErrBankAccountUpdateConflict)
+	assert.Empty(t, transactor.audit.entries)
 }
