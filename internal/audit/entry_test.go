@@ -77,9 +77,10 @@ func TestEntryValidate(t *testing.T) {
 	t.Run("valid", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, valid.Validate())
-		valid.Changes = nil
-		require.NoError(t, valid.Validate())
+		entry := valid
+		require.NoError(t, entry.Validate())
+		entry.Changes = nil
+		require.NoError(t, entry.Validate())
 	})
 
 	t.Run("invalid fields", func(t *testing.T) {
