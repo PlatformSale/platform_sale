@@ -11,9 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PlatformSale/platform_sale/internal/customer"
 	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
+	platformpostgres "github.com/PlatformSale/platform_sale/internal/platform/postgres"
 )
 
 const (
@@ -23,15 +25,45 @@ const (
 
 type Repository struct {
 	queries *Queries
+	pool    *pgxpool.Pool
 }
 
 func NewRepository(db DBTX) *Repository {
-	return &Repository{
+	repo := &Repository{
 		queries: New(db),
 	}
+	if pool, ok := db.(*pgxpool.Pool); ok {
+		repo.pool = pool
+	}
+
+	return repo
+}
+
+func (r *Repository) withinTx(ctx context.Context, fn func(repo *Repository) error) error {
+	if r.pool == nil {
+		return fn(r)
+	}
+
+	return platformpostgres.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		return fn(&Repository{queries: New(tx)})
+	})
 }
 
 func (r *Repository) Create(ctx context.Context, c *customer.Customer) (*customer.Customer, error) {
+	var created *customer.Customer
+	err := r.withinTx(ctx, func(repo *Repository) error {
+		var err error
+		created, err = repo.create(ctx, c)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return created, nil
+}
+
+func (r *Repository) create(ctx context.Context, c *customer.Customer) (*customer.Customer, error) {
 	belongs, err := r.queries.BusinessLineBelongsToCompany(ctx, BusinessLineBelongsToCompanyParams{
 		ID:        c.BusinessLineID,
 		CompanyID: c.CompanyID,
@@ -151,6 +183,20 @@ func (r *Repository) GetByID(ctx context.Context, id, companyID uuid.UUID) (*cus
 }
 
 func (r *Repository) Update(ctx context.Context, c *customer.Customer, expectedUpdatedAt time.Time) (*customer.Customer, error) {
+	var updated *customer.Customer
+	err := r.withinTx(ctx, func(repo *Repository) error {
+		var err error
+		updated, err = repo.update(ctx, c, expectedUpdatedAt)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return updated, nil
+}
+
+func (r *Repository) update(ctx context.Context, c *customer.Customer, expectedUpdatedAt time.Time) (*customer.Customer, error) {
 	row, err := r.queries.UpdateCustomer(ctx, UpdateCustomerParams{
 		Name:              c.Name,
 		Email:             textParam(c.Email),

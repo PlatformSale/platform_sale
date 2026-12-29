@@ -420,6 +420,51 @@ func TestRepositoryUpdateCompany(t *testing.T) {
 	assert.Equal(t, "Acme Updated Ltd", found.Company.LegalName)
 }
 
+func TestRepositoryCreateRollsBackBaseRowOnDetailError(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	c, err := customer.NewCompanyCustomer(customer.CreateCompanyInput{
+		CompanyID:      tn.company.ID,
+		BusinessLineID: tn.businessLine.ID,
+		Name:           "Acme",
+		LegalName:      "Acme Ltd",
+	}, now)
+	require.NoError(t, err)
+	c.Company = nil
+
+	_, err = repository.Create(ctx, c)
+	require.ErrorIs(t, err, customer.ErrInvalidKind)
+
+	var count int
+	err = pool.QueryRow(ctx, "SELECT COUNT(*) FROM customers WHERE company_id = $1", tn.company.ID).Scan(&count)
+	require.NoError(t, err)
+	assert.Equal(t, 0, count)
+}
+
+func TestRepositoryUpdateRollsBackBaseRowOnDetailError(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	broken := *created
+	broken.Name = "Should Not Persist"
+	broken.Kind = customer.KindIndividual
+	broken.Individual = nil
+	broken.UpdatedAt = created.UpdatedAt.Add(time.Hour)
+
+	_, err := repository.Update(ctx, &broken, created.UpdatedAt)
+	require.ErrorIs(t, err, customer.ErrInvalidKind)
+
+	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	require.NoError(t, err)
+	assert.Equal(t, created.Name, found.Name)
+	assert.True(t, created.UpdatedAt.Equal(found.UpdatedAt))
+}
+
 func TestRepositoryUpdateCompanyWithFractionalTimestamp(t *testing.T) {
 	repository, pool := setupRepository(t)
 	ctx := t.Context()
