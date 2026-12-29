@@ -32,6 +32,25 @@ func (g *fakeUserGetter) ListByCompanyAndIDs(_ context.Context, companyID uuid.U
 	return g.res, nil
 }
 
+type fakeAPIKeyGetter struct {
+	calls     int
+	companyID uuid.UUID
+	ids       []uuid.UUID
+	res       map[uuid.UUID]string
+	err       error
+}
+
+func (g *fakeAPIKeyGetter) ListNamesByCompanyAndIDs(_ context.Context, companyID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	g.calls++
+	g.companyID = companyID
+	g.ids = ids
+	if g.err != nil {
+		return nil, g.err
+	}
+
+	return g.res, nil
+}
+
 func TestLabelResolver(t *testing.T) {
 	t.Parallel()
 
@@ -46,7 +65,8 @@ func TestLabelResolver(t *testing.T) {
 		t.Parallel()
 
 		users := &fakeUserGetter{}
-		resolver, err := audit.NewLabelResolver(users)
+		keys := &fakeAPIKeyGetter{}
+		resolver, err := audit.NewLabelResolver(users, keys)
 		require.NoError(t, err)
 
 		labels, err := resolver.Resolve(t.Context(), companyID, []audit.Actor{audit.SystemActor()})
@@ -63,7 +83,8 @@ func TestLabelResolver(t *testing.T) {
 			{ID: userID, CompanyID: companyID, Email: "user@example.com"},
 			{ID: otherUserID, CompanyID: companyID, Email: "other@example.com"},
 		}}
-		resolver, err := audit.NewLabelResolver(users)
+		keys := &fakeAPIKeyGetter{}
+		resolver, err := audit.NewLabelResolver(users, keys)
 		require.NoError(t, err)
 
 		apiKeyActor := audit.APIKeyActor(uuid.New())
@@ -102,7 +123,8 @@ func TestLabelResolver(t *testing.T) {
 		users := &fakeUserGetter{res: []user.User{
 			{ID: userID, CompanyID: companyID, Email: "user@example.com"},
 		}}
-		resolver, err := audit.NewLabelResolver(users)
+		keys := &fakeAPIKeyGetter{}
+		resolver, err := audit.NewLabelResolver(users, keys)
 		require.NoError(t, err)
 
 		invalidActor := audit.Actor{Type: audit.ActorTypeUser, ID: "not-a-uuid"}
@@ -124,7 +146,8 @@ func TestLabelResolver(t *testing.T) {
 		t.Parallel()
 
 		users := &fakeUserGetter{}
-		resolver, err := audit.NewLabelResolver(users)
+		keys := &fakeAPIKeyGetter{}
+		resolver, err := audit.NewLabelResolver(users, keys)
 		require.NoError(t, err)
 
 		labels, err := resolver.Resolve(t.Context(), companyID, []audit.Actor{
@@ -145,7 +168,8 @@ func TestLabelResolver(t *testing.T) {
 		t.Parallel()
 
 		users := &fakeUserGetter{err: errors.New("db down")}
-		resolver, err := audit.NewLabelResolver(users)
+		keys := &fakeAPIKeyGetter{}
+		resolver, err := audit.NewLabelResolver(users, keys)
 		require.NoError(t, err)
 
 		labels, err := resolver.Resolve(t.Context(), companyID, []audit.Actor{userActor})
@@ -156,7 +180,57 @@ func TestLabelResolver(t *testing.T) {
 	t.Run("requires user getter", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := audit.NewLabelResolver(nil)
+		_, err := audit.NewLabelResolver(nil, &fakeAPIKeyGetter{})
 		require.Error(t, err)
+	})
+
+	t.Run("requires api key getter", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := audit.NewLabelResolver(&fakeUserGetter{}, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("api keys are batch loaded once and resolve to name", func(t *testing.T) {
+		t.Parallel()
+
+		keyID := uuid.New()
+		missingKeyID := uuid.New()
+		apiKeyActor := audit.APIKeyActor(keyID)
+		missingActor := audit.APIKeyActor(missingKeyID)
+		users := &fakeUserGetter{}
+		keys := &fakeAPIKeyGetter{res: map[uuid.UUID]string{keyID: "CI key"}}
+		resolver, err := audit.NewLabelResolver(users, keys)
+		require.NoError(t, err)
+
+		labels, err := resolver.Resolve(t.Context(), companyID, []audit.Actor{
+			apiKeyActor,
+			apiKeyActor,
+			missingActor,
+			audit.SystemActor(),
+		})
+		require.NoError(t, err)
+
+		require.NotNil(t, labels[apiKeyActor])
+		assert.Equal(t, "CI key", *labels[apiKeyActor])
+		assert.Nil(t, labels[missingActor])
+		require.NotNil(t, labels[audit.SystemActor()])
+		assert.Equal(t, "System", *labels[audit.SystemActor()])
+		assert.Equal(t, 0, users.calls)
+		assert.Equal(t, 1, keys.calls)
+		assert.Equal(t, companyID, keys.companyID)
+		assert.ElementsMatch(t, []uuid.UUID{keyID, missingKeyID}, keys.ids)
+	})
+
+	t.Run("api key lookup error propagates", func(t *testing.T) {
+		t.Parallel()
+
+		keys := &fakeAPIKeyGetter{err: errors.New("db down")}
+		resolver, err := audit.NewLabelResolver(&fakeUserGetter{}, keys)
+		require.NoError(t, err)
+
+		labels, err := resolver.Resolve(t.Context(), companyID, []audit.Actor{audit.APIKeyActor(uuid.New())})
+		require.Error(t, err)
+		assert.Nil(t, labels)
 	})
 }

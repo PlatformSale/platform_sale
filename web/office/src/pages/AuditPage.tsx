@@ -15,6 +15,7 @@ const ENTITY_LABELS: Record<string, string> = {
   business_line: 'Business line',
   customer: 'Customer',
   bank_account: 'Bank account',
+  api_key: 'API key',
 };
 
 const ACTOR_LABELS: Record<string, string> = {
@@ -39,6 +40,8 @@ const ACTION_LABELS: Record<string, string> = {
   'bank_account.created': 'Bank account created',
   'bank_account.updated': 'Bank account updated',
   'bank_account.closed': 'Bank account closed',
+  'api_key.created': 'API key created',
+  'api_key.revoked': 'API key revoked',
 };
 
 function shortId(id: string): string {
