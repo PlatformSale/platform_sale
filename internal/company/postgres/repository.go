@@ -10,12 +10,16 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
 )
 
-const companiesDomainKey = "companies_domain_key"
+const (
+	companiesDomainKey         = "companies_domain_key"
+	businessLinesActiveNameKey = "business_lines_company_active_name_key"
+)
 
 type Repository struct {
 	queries *Queries
@@ -135,6 +139,10 @@ func (r *Repository) CreateBusinessLine(ctx context.Context, l company.BusinessL
 		UpdatedAt: l.UpdatedAt,
 	})
 	if err != nil {
+		if isBusinessLineActiveNameViolation(err) {
+			return nil, company.ErrBusinessLineNameTaken
+		}
+
 		return nil, fmt.Errorf("create business line: %w", err)
 	}
 
@@ -150,6 +158,23 @@ func (r *Repository) GetBusinessLineByID(ctx context.Context, id uuid.UUID) (*co
 		}
 
 		return nil, fmt.Errorf("get business line by id: %w", err)
+	}
+
+	result := toBusinessLineDomain(row)
+	return &result, nil
+}
+
+func (r *Repository) GetBusinessLineByIDForCompany(ctx context.Context, id, companyID uuid.UUID) (*company.BusinessLine, error) {
+	row, err := r.queries.GetBusinessLineByIDForCompany(ctx, GetBusinessLineByIDForCompanyParams{
+		ID:        id,
+		CompanyID: companyID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, company.ErrBusinessLineNotFound
+		}
+
+		return nil, fmt.Errorf("get business line by id for company: %w", err)
 	}
 
 	result := toBusinessLineDomain(row)
@@ -184,6 +209,44 @@ func (r *Repository) ListBusinessLinesByCompany(ctx context.Context, companyID u
 	return lines, nil
 }
 
+func (r *Repository) UpdateBusinessLineName(
+	ctx context.Context,
+	l company.BusinessLine,
+	expectedUpdatedAt *time.Time,
+) (*company.BusinessLine, error) {
+	row, err := r.queries.UpdateBusinessLineName(ctx, UpdateBusinessLineNameParams{
+		Name:              l.Name,
+		UpdatedAt:         l.UpdatedAt,
+		ID:                l.ID,
+		CompanyID:         l.CompanyID,
+		ExpectedUpdatedAt: timestamptzParam(expectedUpdatedAt),
+	})
+	if err != nil {
+		if isBusinessLineActiveNameViolation(err) {
+			return nil, company.ErrBusinessLineNameTaken
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, getErr := r.queries.GetBusinessLineByIDForCompany(ctx, GetBusinessLineByIDForCompanyParams{
+				ID:        l.ID,
+				CompanyID: l.CompanyID,
+			}); getErr != nil {
+				if errors.Is(getErr, pgx.ErrNoRows) {
+					return nil, company.ErrBusinessLineNotFound
+				}
+
+				return nil, fmt.Errorf("get business line by id for company: %w", getErr)
+			}
+
+			return nil, company.ErrBusinessLineUpdateConflict
+		}
+
+		return nil, fmt.Errorf("update business line name: %w", err)
+	}
+
+	updated := toBusinessLineDomain(row)
+	return &updated, nil
+}
+
 func (r *Repository) UpdateBusinessLineState(ctx context.Context, id, companyID uuid.UUID, currentState, nextState company.BusinessLineState, updatedAt time.Time) (*company.BusinessLine, error) {
 	row, err := r.queries.UpdateBusinessLineState(ctx, UpdateBusinessLineStateParams{
 		NextState:    string(nextState),
@@ -193,17 +256,19 @@ func (r *Repository) UpdateBusinessLineState(ctx context.Context, id, companyID 
 		CurrentState: string(currentState),
 	})
 	if err != nil {
+		if isBusinessLineActiveNameViolation(err) {
+			return nil, company.ErrBusinessLineNameTaken
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
-			existing, getErr := r.queries.GetBusinessLineByID(ctx, id)
-			if getErr != nil {
+			if _, getErr := r.queries.GetBusinessLineByIDForCompany(ctx, GetBusinessLineByIDForCompanyParams{
+				ID:        id,
+				CompanyID: companyID,
+			}); getErr != nil {
 				if errors.Is(getErr, pgx.ErrNoRows) {
 					return nil, company.ErrBusinessLineNotFound
 				}
 
-				return nil, fmt.Errorf("get business line by id: %w", getErr)
-			}
-			if existing.CompanyID != companyID {
-				return nil, company.ErrBusinessLineNotFound
+				return nil, fmt.Errorf("get business line by id for company: %w", getErr)
 			}
 
 			return nil, company.ErrBusinessLineStateConflict
@@ -214,6 +279,30 @@ func (r *Repository) UpdateBusinessLineState(ctx context.Context, id, companyID 
 
 	updated := toBusinessLineDomain(row)
 	return &updated, nil
+}
+
+func (r *Repository) LockActiveBusinessLinesByCompany(ctx context.Context, companyID uuid.UUID) ([]uuid.UUID, error) {
+	ids, err := r.queries.LockActiveBusinessLinesByCompany(ctx, companyID)
+	if err != nil {
+		return nil, fmt.Errorf("lock active business lines by company: %w", err)
+	}
+
+	return ids, nil
+}
+
+func isBusinessLineActiveNameViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) &&
+		pgErr.Code == pgerrcode.UniqueViolation &&
+		pgErr.ConstraintName == businessLinesActiveNameKey
+}
+
+func timestamptzParam(value *time.Time) pgtype.Timestamptz {
+	if value == nil {
+		return pgtype.Timestamptz{}
+	}
+
+	return pgtype.Timestamptz{Time: value.UTC(), Valid: true}
 }
 
 func toDomain(row Company) company.Company {

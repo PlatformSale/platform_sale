@@ -157,8 +157,9 @@ func run() error {
 	customerRepository := customerpostgres.NewRepository(pool)
 	customerTransactor := customerpostgres.NewTransactor(pool)
 	customerService := customer.NewService(customerRepository, customerTransactor, nil)
-	companyService := company.NewService(companies, nil)
-	businessLineHandler, err := web.NewBusinessLineHandler(companyService)
+	companyTransactor := companypostgres.NewTransactor(pool)
+	businessLineService := company.NewBusinessLineService(companies, companyTransactor, nil)
+	businessLineHandler, err := web.NewBusinessLineHandler(businessLineService)
 	if err != nil {
 		return fmt.Errorf("create business line handler: %w", err)
 	}
@@ -199,7 +200,7 @@ func run() error {
 		return err
 	}
 	officeAPI := api.Group("/office")
-	if err := businessLineHandler.RegisterRoutes(officeAPI, sessionMiddleware); err != nil {
+	if err := businessLineHandler.RegisterRoutes(officeAPI, sessionMiddleware, csrfMiddleware); err != nil {
 		return fmt.Errorf("register business line routes: %w", err)
 	}
 	if err := customerHandler.RegisterRoutes(officeAPI, sessionMiddleware, csrfMiddleware); err != nil {

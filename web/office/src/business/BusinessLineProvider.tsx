@@ -18,6 +18,7 @@ export const BUSINESS_LINE_STORAGE_KEY = 'office.businessLineId';
 
 export interface BusinessLineContextValue {
   lines: BusinessLine[];
+  activeLines: BusinessLine[];
   selectedLine: BusinessLine | null;
   selectLine: (id: string) => void;
   loading: boolean;
@@ -27,13 +28,13 @@ export interface BusinessLineContextValue {
 
 const BusinessLineContext = createContext<BusinessLineContextValue | null>(null);
 
-function pickSelectedId(loaded: BusinessLine[]): string | null {
+function pickSelectedId(activeLines: BusinessLine[]): string | null {
   const stored = window.localStorage.getItem(BUSINESS_LINE_STORAGE_KEY);
-  if (stored && loaded.some((line) => line.id === stored)) {
+  if (stored && activeLines.some((line) => line.id === stored)) {
     return stored;
   }
 
-  return (loaded.find((line) => line.state === 'active') ?? loaded[0])?.id ?? null;
+  return activeLines[0]?.id ?? null;
 }
 
 export function BusinessLineProvider({ children }: { children: ReactNode }) {
@@ -57,10 +58,10 @@ export function BusinessLineProvider({ children }: { children: ReactNode }) {
       }
 
       setLines(response.business_lines);
+      const active = response.business_lines.filter((line) => line.state === 'active');
       setSelectedId((current) => {
-        const stillValid =
-          current && response.business_lines.some((line) => line.id === current) ? current : null;
-        const next = stillValid ?? pickSelectedId(response.business_lines);
+        const stillValid = current && active.some((line) => line.id === current) ? current : null;
+        const next = stillValid ?? pickSelectedId(active);
         if (next) {
           window.localStorage.setItem(BUSINESS_LINE_STORAGE_KEY, next);
         } else {
@@ -94,25 +95,27 @@ export function BusinessLineProvider({ children }: { children: ReactNode }) {
     };
   }, [reload]);
 
+  const activeLines = useMemo(() => lines.filter((line) => line.state === 'active'), [lines]);
+
   const selectLine = useCallback(
     (id: string) => {
-      if (!lines.some((line) => line.id === id)) {
+      if (!activeLines.some((line) => line.id === id)) {
         return;
       }
       setSelectedId(id);
       window.localStorage.setItem(BUSINESS_LINE_STORAGE_KEY, id);
     },
-    [lines],
+    [activeLines],
   );
 
   const selectedLine = useMemo(
-    () => lines.find((line) => line.id === selectedId) ?? null,
-    [lines, selectedId],
+    () => activeLines.find((line) => line.id === selectedId) ?? null,
+    [activeLines, selectedId],
   );
 
   const value = useMemo<BusinessLineContextValue>(
-    () => ({ lines, selectedLine, selectLine, loading, error, reload }),
-    [lines, selectedLine, selectLine, loading, error, reload],
+    () => ({ lines, activeLines, selectedLine, selectLine, loading, error, reload }),
+    [lines, activeLines, selectedLine, selectLine, loading, error, reload],
   );
 
   return <BusinessLineContext.Provider value={value}>{children}</BusinessLineContext.Provider>;

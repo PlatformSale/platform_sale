@@ -360,6 +360,159 @@ func TestRepositoryBusinessLineUpdateState(t *testing.T) {
 	require.ErrorIs(t, err, company.ErrBusinessLineNotFound)
 }
 
+func TestRepositoryBusinessLineActiveNameUnique(t *testing.T) {
+	repository := setupRepository(t)
+	ctx := t.Context()
+	c := seedCompany(t, ctx, repository)
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	_, err := repository.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: c.ID,
+		Name:      "Retail",
+		State:     company.BusinessLineStateActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	duplicate, err := repository.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: c.ID,
+		Name:      "RETAIL",
+		State:     company.BusinessLineStateActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.ErrorIs(t, err, company.ErrBusinessLineNameTaken)
+	assert.Nil(t, duplicate)
+
+	archived, err := repository.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: c.ID,
+		Name:      "retail",
+		State:     company.BusinessLineStateArchived,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	_, err = repository.UpdateBusinessLineState(
+		ctx,
+		archived.ID,
+		c.ID,
+		company.BusinessLineStateArchived,
+		company.BusinessLineStateActive,
+		now.Add(time.Hour),
+	)
+	require.ErrorIs(t, err, company.ErrBusinessLineNameTaken)
+
+	otherCompany := seedCompanyWithDomain(t, ctx, repository, "other.example.com")
+	other, err := repository.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: otherCompany.ID,
+		Name:      "Retail",
+		State:     company.BusinessLineStateActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, otherCompany.ID, other.CompanyID)
+}
+
+func TestRepositoryBusinessLineUpdateName(t *testing.T) {
+	repository := setupRepository(t)
+	ctx := t.Context()
+	c := seedCompany(t, ctx, repository)
+	createdAt := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	updatedAt := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+
+	created, err := repository.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: c.ID,
+		Name:      "Retail",
+		State:     company.BusinessLineStateActive,
+		CreatedAt: createdAt,
+		UpdatedAt: createdAt,
+	})
+	require.NoError(t, err)
+
+	renamed, err := repository.UpdateBusinessLineName(ctx, company.BusinessLine{
+		ID:        created.ID,
+		CompanyID: c.ID,
+		Name:      "Wholesale",
+		UpdatedAt: updatedAt,
+	}, &createdAt)
+	require.NoError(t, err)
+	assert.Equal(t, "Wholesale", renamed.Name)
+	assert.True(t, updatedAt.Equal(renamed.UpdatedAt))
+
+	stale, err := repository.UpdateBusinessLineName(ctx, company.BusinessLine{
+		ID:        created.ID,
+		CompanyID: c.ID,
+		Name:      "Other",
+		UpdatedAt: updatedAt.Add(time.Hour),
+	}, &createdAt)
+	require.ErrorIs(t, err, company.ErrBusinessLineUpdateConflict)
+	assert.Nil(t, stale)
+
+	second, err := repository.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: c.ID,
+		Name:      "Production",
+		State:     company.BusinessLineStateActive,
+		CreatedAt: createdAt,
+		UpdatedAt: createdAt,
+	})
+	require.NoError(t, err)
+
+	taken, err := repository.UpdateBusinessLineName(ctx, company.BusinessLine{
+		ID:        second.ID,
+		CompanyID: c.ID,
+		Name:      "WHOLESALE",
+		UpdatedAt: updatedAt,
+	}, nil)
+	require.ErrorIs(t, err, company.ErrBusinessLineNameTaken)
+	assert.Nil(t, taken)
+
+	otherCompany := seedCompanyWithDomain(t, ctx, repository, "other.example.com")
+	crossCompany, err := repository.UpdateBusinessLineName(ctx, company.BusinessLine{
+		ID:        created.ID,
+		CompanyID: otherCompany.ID,
+		Name:      "Other",
+		UpdatedAt: updatedAt,
+	}, nil)
+	require.ErrorIs(t, err, company.ErrBusinessLineNotFound)
+	assert.Nil(t, crossCompany)
+
+	missing, err := repository.GetBusinessLineByIDForCompany(ctx, created.ID, otherCompany.ID)
+	require.ErrorIs(t, err, company.ErrBusinessLineNotFound)
+	assert.Nil(t, missing)
+}
+
+func TestRepositoryBusinessLineLockActive(t *testing.T) {
+	repository := setupRepository(t)
+	ctx := t.Context()
+	c := seedCompany(t, ctx, repository)
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	active, err := repository.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: c.ID,
+		Name:      "Main",
+		State:     company.BusinessLineStateActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	_, err = repository.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: c.ID,
+		Name:      "Old",
+		State:     company.BusinessLineStateArchived,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	ids, err := repository.LockActiveBusinessLinesByCompany(ctx, c.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{active.ID}, ids)
+}
+
 func TestRepositoryBusinessLineNotFound(t *testing.T) {
 	repository := setupRepository(t)
 	ctx := t.Context()

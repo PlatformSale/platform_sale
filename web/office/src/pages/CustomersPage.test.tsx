@@ -20,6 +20,9 @@ vi.mock('../api/auth', () => ({
 
 vi.mock('../api/businessLines', () => ({
   listBusinessLines: vi.fn(),
+  createBusinessLine: vi.fn(),
+  updateBusinessLine: vi.fn(),
+  transitionBusinessLineState: vi.fn(),
 }));
 
 vi.mock('../api/customers', () => ({
@@ -69,8 +72,20 @@ describe('CustomersPage', () => {
     mockedGetMe.mockResolvedValue({ user: { id: 'user-1', email: 'user@example.com' } });
     mockedListBusinessLines.mockResolvedValue({
       business_lines: [
-        { id: 'bl-1', name: 'Main business', state: 'active' },
-        { id: 'bl-2', name: 'Second business', state: 'active' },
+        {
+          id: 'bl-1',
+          name: 'Main business',
+          state: 'active',
+          created_at: '2026-12-28T12:00:00Z',
+          updated_at: '2026-12-28T12:00:00Z',
+        },
+        {
+          id: 'bl-2',
+          name: 'Second business',
+          state: 'active',
+          created_at: '2026-12-28T12:00:00Z',
+          updated_at: '2026-12-28T12:00:00Z',
+        },
       ],
     });
   });

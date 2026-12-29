@@ -17,18 +17,20 @@ const (
 )
 
 const (
-	ActionCompanyCreated       = "company.created"
-	ActionCompanyStateChanged  = "company.state_changed"
-	ActionUserCreated          = "user.created"
-	ActionUserStateChanged     = "user.state_changed"
-	ActionBusinessLineCreated  = "business_line.created"
-	ActionCustomerCreated      = "customer.created"
-	ActionCustomerUpdated      = "customer.updated"
-	ActionCustomerArchived     = "customer.archived"
-	ActionCustomerStateChanged = "customer.state_changed"
-	ActionBankAccountCreated   = "bank_account.created"
-	ActionBankAccountUpdated   = "bank_account.updated"
-	ActionBankAccountClosed    = "bank_account.closed"
+	ActionCompanyCreated           = "company.created"
+	ActionCompanyStateChanged      = "company.state_changed"
+	ActionUserCreated              = "user.created"
+	ActionUserStateChanged         = "user.state_changed"
+	ActionBusinessLineCreated      = "business_line.created"
+	ActionBusinessLineUpdated      = "business_line.updated"
+	ActionBusinessLineStateChanged = "business_line.state_changed"
+	ActionCustomerCreated          = "customer.created"
+	ActionCustomerUpdated          = "customer.updated"
+	ActionCustomerArchived         = "customer.archived"
+	ActionCustomerStateChanged     = "customer.state_changed"
+	ActionBankAccountCreated       = "bank_account.created"
+	ActionBankAccountUpdated       = "bank_account.updated"
+	ActionBankAccountClosed        = "bank_account.closed"
 )
 
 type Changes json.RawMessage

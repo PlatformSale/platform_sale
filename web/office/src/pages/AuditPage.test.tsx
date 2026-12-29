@@ -20,6 +20,9 @@ vi.mock('../api/auth', () => ({
 
 vi.mock('../api/businessLines', () => ({
   listBusinessLines: vi.fn(),
+  createBusinessLine: vi.fn(),
+  updateBusinessLine: vi.fn(),
+  transitionBusinessLineState: vi.fn(),
 }));
 
 vi.mock('../api/audit', () => ({
