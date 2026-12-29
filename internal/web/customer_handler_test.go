@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/customer"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
@@ -88,14 +89,30 @@ func (e *customerTestEnv) do(t *testing.T, method, path, body string, authentica
 
 type fakeCustomerService struct {
 	createCompanyCalls int
+	createCompanyActor audit.Actor
 	createCompanyInput customer.CreateCompanyInput
 	createCompanyRes   *customer.Customer
 	createCompanyErr   error
 
 	createIndividualCalls int
+	createIndividualActor audit.Actor
 	createIndividualInput customer.CreateIndividualInput
 	createIndividualRes   *customer.Customer
 	createIndividualErr   error
+
+	updateCompanyCalls int
+	updateCompanyActor audit.Actor
+	updateCompanyID    uuid.UUID
+	updateCompanyRes   *customer.Customer
+	updateCompanyErr   error
+	updateCompanyInput customer.UpdateCompanyInput
+
+	updateIndividualCalls int
+	updateIndividualActor audit.Actor
+	updateIndividualID    uuid.UUID
+	updateIndividualRes   *customer.Customer
+	updateIndividualErr   error
+	updateIndividualInput customer.UpdateIndividualInput
 
 	getByIDCalls     int
 	getByIDID        uuid.UUID
@@ -118,6 +135,7 @@ type fakeCustomerService struct {
 	countErr            error
 
 	transitionCalls     int
+	transitionActor     audit.Actor
 	transitionID        uuid.UUID
 	transitionCompanyID uuid.UUID
 	transitionNext      customer.State
@@ -145,8 +163,9 @@ type fakeCustomerService struct {
 	closeBankAccountErr       error
 }
 
-func (s *fakeCustomerService) CreateCompany(_ context.Context, input customer.CreateCompanyInput) (*customer.Customer, error) {
+func (s *fakeCustomerService) CreateCompany(_ context.Context, actor audit.Actor, input customer.CreateCompanyInput) (*customer.Customer, error) {
 	s.createCompanyCalls++
+	s.createCompanyActor = actor
 	s.createCompanyInput = input
 	if s.createCompanyErr != nil {
 		return nil, s.createCompanyErr
@@ -155,14 +174,39 @@ func (s *fakeCustomerService) CreateCompany(_ context.Context, input customer.Cr
 	return s.createCompanyRes, nil
 }
 
-func (s *fakeCustomerService) CreateIndividual(_ context.Context, input customer.CreateIndividualInput) (*customer.Customer, error) {
+func (s *fakeCustomerService) CreateIndividual(_ context.Context, actor audit.Actor, input customer.CreateIndividualInput) (*customer.Customer, error) {
 	s.createIndividualCalls++
+	s.createIndividualActor = actor
 	s.createIndividualInput = input
 	if s.createIndividualErr != nil {
 		return nil, s.createIndividualErr
 	}
 
 	return s.createIndividualRes, nil
+}
+
+func (s *fakeCustomerService) UpdateCompany(_ context.Context, actor audit.Actor, id, _ uuid.UUID, input customer.UpdateCompanyInput) (*customer.Customer, error) {
+	s.updateCompanyCalls++
+	s.updateCompanyActor = actor
+	s.updateCompanyID = id
+	s.updateCompanyInput = input
+	if s.updateCompanyErr != nil {
+		return nil, s.updateCompanyErr
+	}
+
+	return s.updateCompanyRes, nil
+}
+
+func (s *fakeCustomerService) UpdateIndividual(_ context.Context, actor audit.Actor, id, _ uuid.UUID, input customer.UpdateIndividualInput) (*customer.Customer, error) {
+	s.updateIndividualCalls++
+	s.updateIndividualActor = actor
+	s.updateIndividualID = id
+	s.updateIndividualInput = input
+	if s.updateIndividualErr != nil {
+		return nil, s.updateIndividualErr
+	}
+
+	return s.updateIndividualRes, nil
 }
 
 func (s *fakeCustomerService) GetByID(_ context.Context, id, companyID uuid.UUID) (*customer.Customer, error) {
@@ -200,8 +244,9 @@ func (s *fakeCustomerService) CountByBusinessLine(_ context.Context, companyID, 
 	return s.countRes, nil
 }
 
-func (s *fakeCustomerService) TransitionState(_ context.Context, id, companyID uuid.UUID, next customer.State) (*customer.Customer, error) {
+func (s *fakeCustomerService) TransitionState(_ context.Context, actor audit.Actor, id, companyID uuid.UUID, next customer.State) (*customer.Customer, error) {
 	s.transitionCalls++
+	s.transitionActor = actor
 	s.transitionID = id
 	s.transitionCompanyID = companyID
 	s.transitionNext = next
@@ -586,6 +631,7 @@ func TestCustomerHandlerCreate(t *testing.T) {
 			{name: "invalid name", err: customer.ErrInvalidName, status: http.StatusUnprocessableEntity, code: "invalid_name"},
 			{name: "invalid business line", err: customer.ErrInvalidBusinessLineID, status: http.StatusUnprocessableEntity, code: "invalid_business_line_id"},
 			{name: "email taken", err: customer.ErrEmailTaken, status: http.StatusConflict, code: "email_taken"},
+			{name: "conflict", err: customer.ErrUpdateConflict, status: http.StatusConflict, code: "conflict"},
 			{name: "tax id taken", err: customer.ErrTaxIDTaken, status: http.StatusConflict, code: "tax_id_taken"},
 		}
 
@@ -788,10 +834,187 @@ func TestCustomerHandlerUpdateState(t *testing.T) {
 	})
 }
 
+func TestCustomerHandlerUpdate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("company", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		updated := sampleCustomer()
+		updated.Name = "Acme Updated"
+		updated.Company = &customer.CompanyDetails{
+			LegalName:          "Acme Updated Ltd",
+			LegalNameShort:     "Acme",
+			RegistrationNumber: "1234567890",
+			CountryCode:        "US",
+		}
+		env.service.updateCompanyRes = updated
+
+		body := `{
+			"name":"Acme Updated",
+			"email":"billing@acme.test",
+			"tax_id":"",
+			"expected_updated_at":"2026-12-28T12:00:00Z",
+			"company":{
+				"legal_name":"Acme Updated Ltd",
+				"legal_name_short":"Acme",
+				"registration_number":"1234567890",
+				"country_code":"US"
+			}
+		}`
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+updated.ID.String(), body, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, 1, env.service.updateCompanyCalls)
+		assert.Equal(t, 0, env.service.updateIndividualCalls)
+		assert.Equal(t, updated.ID, env.service.updateCompanyID)
+		assert.Equal(t, customer.UpdateCompanyInput{
+			Name:               "Acme Updated",
+			Email:              "billing@acme.test",
+			TaxID:              "",
+			LegalName:          "Acme Updated Ltd",
+			LegalNameShort:     "Acme",
+			RegistrationNumber: "1234567890",
+			CountryCode:        "US",
+			ExpectedUpdatedAt:  time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC),
+		}, env.service.updateCompanyInput)
+
+		assert.JSONEq(t, `{"customer":{
+			"id":"`+updated.ID.String()+`",
+			"business_line_id":"`+updated.BusinessLineID.String()+`",
+			"kind":"company",
+			"name":"Acme Updated",
+			"email":"billing@acme.test",
+			"tax_id":"",
+			"state":"active",
+			"created_at":"2026-12-28T12:00:00Z",
+			"updated_at":"2026-12-28T12:00:00Z",
+			"company":{
+				"legal_name":"Acme Updated Ltd",
+				"legal_name_short":"Acme",
+				"registration_number":"1234567890",
+				"country_code":"US"
+			}
+		}}`, rec.Body.String())
+	})
+
+	t.Run("individual", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		updated := sampleCustomer()
+		updated.Kind = customer.KindIndividual
+		updated.Name = "Jane Doe"
+		updated.Individual = &customer.IndividualDetails{
+			FirstName:  "Jane",
+			LastName:   "Doe",
+			MiddleName: "",
+			BirthDate:  time.Date(1990, 1, 31, 0, 0, 0, 0, time.UTC),
+		}
+		env.service.updateIndividualRes = updated
+
+		body := `{
+			"name":"Jane Doe",
+			"expected_updated_at":"2026-12-28T12:00:00Z",
+			"individual":{
+				"first_name":"Jane",
+				"last_name":"Doe",
+				"middle_name":"",
+				"birth_date":"1990-01-31"
+			}
+		}`
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+updated.ID.String(), body, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, 1, env.service.updateIndividualCalls)
+		assert.Equal(t, updated.ID, env.service.updateIndividualID)
+		assert.Equal(t, "Jane", env.service.updateIndividualInput.FirstName)
+		assert.Equal(t, "Doe", env.service.updateIndividualInput.LastName)
+		assert.Equal(t, time.Date(1990, 1, 31, 0, 0, 0, 0, time.UTC), env.service.updateIndividualInput.BirthDate)
+		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), env.service.updateIndividualInput.ExpectedUpdatedAt)
+	})
+
+	t.Run("requires both details kinds", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"name":"Acme"}`, true, true)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+		assert.Equal(t, 0, env.service.updateCompanyCalls)
+		assert.Equal(t, 0, env.service.updateIndividualCalls)
+
+		rec = env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"expected_updated_at":"2026-12-28T12:00:00Z","company":{"legal_name":"Acme"},"individual":{"first_name":"A","last_name":"B"}}`, true, true)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+		assert.Equal(t, 0, env.service.updateCompanyCalls)
+		assert.Equal(t, 0, env.service.updateIndividualCalls)
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name   string
+			err    error
+			status int
+			code   string
+		}{
+			{name: "not found", err: customer.ErrNotFound, status: http.StatusNotFound, code: "not_found"},
+			{name: "email taken", err: customer.ErrEmailTaken, status: http.StatusConflict, code: "email_taken"},
+			{name: "conflict", err: customer.ErrUpdateConflict, status: http.StatusConflict, code: "conflict"},
+			{name: "invalid name", err: customer.ErrInvalidName, status: http.StatusUnprocessableEntity, code: "invalid_name"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				env := newCustomerTestEnv(t)
+				env.service.updateCompanyErr = tc.err
+				rec := env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"expected_updated_at":"2026-12-28T12:00:00Z","company":{"legal_name":"Acme"}}`, true, true)
+
+				assert.Equal(t, tc.status, rec.Code)
+				assert.JSONEq(t, `{"error":"`+tc.code+`"}`, rec.Body.String())
+			})
+		}
+	})
+
+	t.Run("malformed body and invalid id", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `not-json`, true, true)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+
+		rec = env.do(t, http.MethodPatch, "/api/office/customers/bad", `{"expected_updated_at":"2026-12-28T12:00:00Z","company":{"legal_name":"Acme"}}`, true, true)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+		assert.Equal(t, 0, env.service.updateCompanyCalls)
+
+		rec = env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"company":{"legal_name":"Acme"}}`, true, true)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+		assert.Equal(t, 0, env.service.updateCompanyCalls)
+	})
+
+	t.Run("requires csrf", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"company":{"legal_name":"Acme"}}`, true, false)
+
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_csrf"}`, rec.Body.String())
+		assert.Equal(t, 0, env.service.updateCompanyCalls)
+	})
+}
+
 func sampleBankAccount(customerID uuid.UUID) *customer.BankAccount {
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	return &customer.BankAccount{
-		ID:                   uuid.New(),
+	return &customer.BankAccount{ID: uuid.New(),
 		CustomerID:           customerID,
 		Label:                "",
 		BankName:             "Test Bank",

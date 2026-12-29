@@ -11,11 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PlatformSale/platform_sale/internal/customer"
 	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
-	platformpostgres "github.com/PlatformSale/platform_sale/internal/platform/postgres"
 )
 
 const (
@@ -24,112 +22,118 @@ const (
 )
 
 type Repository struct {
-	pool *pgxpool.Pool
+	queries *Queries
 }
 
-func NewRepository(pool *pgxpool.Pool) *Repository {
-	return &Repository{pool: pool}
-}
-
-func (r *Repository) queries() *Queries {
-	return New(r.pool)
+func NewRepository(db DBTX) *Repository {
+	return &Repository{
+		queries: New(db),
+	}
 }
 
 func (r *Repository) Create(ctx context.Context, c *customer.Customer) (*customer.Customer, error) {
-	var created *customer.Customer
-
-	err := platformpostgres.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		q := New(tx)
-
-		belongs, err := q.BusinessLineBelongsToCompany(ctx, BusinessLineBelongsToCompanyParams{
-			ID:        c.BusinessLineID,
-			CompanyID: c.CompanyID,
-		})
-		if err != nil {
-			return fmt.Errorf("check business line: %w", err)
-		}
-		if !belongs {
-			return customer.ErrInvalidBusinessLineID
-		}
-
-		row, err := q.CreateCustomer(ctx, CreateCustomerParams{
-			CompanyID:      c.CompanyID,
-			BusinessLineID: c.BusinessLineID,
-			Kind:           string(c.Kind),
-			Name:           c.Name,
-			Email:          textParam(c.Email),
-			TaxID:          textParam(c.TaxID),
-			State:          string(c.State),
-			CreatedAt:      c.CreatedAt,
-			UpdatedAt:      c.UpdatedAt,
-		})
-		if err != nil {
-			return mapCustomerWriteError(err)
-		}
-
-		result := toCustomerDomain(row)
-		created = &result
-
-		switch c.Kind {
-		case customer.KindCompany:
-			if c.Company == nil {
-				return customer.ErrInvalidKind
-			}
-
-			_, err := q.CreateCompanyDetails(ctx, CreateCompanyDetailsParams{
-				ID:                 row.ID,
-				LegalName:          c.Company.LegalName,
-				LegalNameShort:     textParam(c.Company.LegalNameShort),
-				RegistrationNumber: textParam(c.Company.RegistrationNumber),
-				CountryCode:        textParam(c.Company.CountryCode),
-			})
-			if err != nil {
-				return fmt.Errorf("create company details: %w", err)
-			}
-
-			created.Company = &customer.CompanyDetails{
-				LegalName:          c.Company.LegalName,
-				LegalNameShort:     c.Company.LegalNameShort,
-				RegistrationNumber: c.Company.RegistrationNumber,
-				CountryCode:        c.Company.CountryCode,
-			}
-		case customer.KindIndividual:
-			if c.Individual == nil {
-				return customer.ErrInvalidKind
-			}
-
-			_, err := q.CreateIndividualDetails(ctx, CreateIndividualDetailsParams{
-				ID:         row.ID,
-				FirstName:  c.Individual.FirstName,
-				LastName:   c.Individual.LastName,
-				MiddleName: textParam(c.Individual.MiddleName),
-				BirthDate:  dateParam(c.Individual.BirthDate),
-			})
-			if err != nil {
-				return fmt.Errorf("create individual details: %w", err)
-			}
-
-			created.Individual = &customer.IndividualDetails{
-				FirstName:  c.Individual.FirstName,
-				LastName:   c.Individual.LastName,
-				MiddleName: c.Individual.MiddleName,
-				BirthDate:  c.Individual.BirthDate,
-			}
-		default:
-			return customer.ErrInvalidKind
-		}
-
-		return nil
+	belongs, err := r.queries.BusinessLineBelongsToCompany(ctx, BusinessLineBelongsToCompanyParams{
+		ID:        c.BusinessLineID,
+		CompanyID: c.CompanyID,
 	})
 	if err != nil {
+		return nil, fmt.Errorf("check business line: %w", err)
+	}
+	if !belongs {
+		return nil, customer.ErrInvalidBusinessLineID
+	}
+
+	row, err := r.queries.CreateCustomer(ctx, CreateCustomerParams{
+		CompanyID:      c.CompanyID,
+		BusinessLineID: c.BusinessLineID,
+		Kind:           string(c.Kind),
+		Name:           c.Name,
+		Email:          textParam(c.Email),
+		TaxID:          textParam(c.TaxID),
+		State:          string(c.State),
+		CreatedAt:      c.CreatedAt,
+		UpdatedAt:      c.UpdatedAt,
+	})
+	if err != nil {
+		return nil, mapCustomerWriteError(err)
+	}
+
+	result := toCustomerDomain(row)
+	created := &result
+
+	if err := createDetails(ctx, r.queries, row.ID, c); err != nil {
 		return nil, err
 	}
+
+	copyDetails(created, c)
 
 	return created, nil
 }
 
+func copyDetails(dst, src *customer.Customer) {
+	switch src.Kind {
+	case customer.KindCompany:
+		if src.Company != nil {
+			dst.Company = &customer.CompanyDetails{
+				LegalName:          src.Company.LegalName,
+				LegalNameShort:     src.Company.LegalNameShort,
+				RegistrationNumber: src.Company.RegistrationNumber,
+				CountryCode:        src.Company.CountryCode,
+			}
+		}
+	case customer.KindIndividual:
+		if src.Individual != nil {
+			dst.Individual = &customer.IndividualDetails{
+				FirstName:  src.Individual.FirstName,
+				LastName:   src.Individual.LastName,
+				MiddleName: src.Individual.MiddleName,
+				BirthDate:  src.Individual.BirthDate,
+			}
+		}
+	}
+}
+
+func createDetails(ctx context.Context, q *Queries, customerID uuid.UUID, c *customer.Customer) error {
+	switch c.Kind {
+	case customer.KindCompany:
+		if c.Company == nil {
+			return customer.ErrInvalidKind
+		}
+
+		_, err := q.CreateCompanyDetails(ctx, CreateCompanyDetailsParams{
+			ID:                 customerID,
+			LegalName:          c.Company.LegalName,
+			LegalNameShort:     textParam(c.Company.LegalNameShort),
+			RegistrationNumber: textParam(c.Company.RegistrationNumber),
+			CountryCode:        textParam(c.Company.CountryCode),
+		})
+		if err != nil {
+			return fmt.Errorf("create company details: %w", err)
+		}
+	case customer.KindIndividual:
+		if c.Individual == nil {
+			return customer.ErrInvalidKind
+		}
+
+		_, err := q.CreateIndividualDetails(ctx, CreateIndividualDetailsParams{
+			ID:         customerID,
+			FirstName:  c.Individual.FirstName,
+			LastName:   c.Individual.LastName,
+			MiddleName: textParam(c.Individual.MiddleName),
+			BirthDate:  dateParam(c.Individual.BirthDate),
+		})
+		if err != nil {
+			return fmt.Errorf("create individual details: %w", err)
+		}
+	default:
+		return customer.ErrInvalidKind
+	}
+
+	return nil
+}
+
 func (r *Repository) GetByID(ctx context.Context, id, companyID uuid.UUID) (*customer.Customer, error) {
-	row, err := r.queries().GetCustomerByID(ctx, GetCustomerByIDParams{ID: id, CompanyID: companyID})
+	row, err := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, customer.ErrNotFound
@@ -139,11 +143,88 @@ func (r *Repository) GetByID(ctx context.Context, id, companyID uuid.UUID) (*cus
 	}
 
 	result := toCustomerDomain(row)
-	if err := loadDetails(ctx, r.queries(), &result); err != nil {
+	if err := loadDetails(ctx, r.queries, &result); err != nil {
 		return nil, err
 	}
 
 	return &result, nil
+}
+
+func (r *Repository) Update(ctx context.Context, c *customer.Customer, expectedUpdatedAt time.Time) (*customer.Customer, error) {
+	row, err := r.queries.UpdateCustomer(ctx, UpdateCustomerParams{
+		Name:              c.Name,
+		Email:             textParam(c.Email),
+		TaxID:             textParam(c.TaxID),
+		UpdatedAt:         c.UpdatedAt,
+		ID:                c.ID,
+		CompanyID:         c.CompanyID,
+		ExpectedUpdatedAt: expectedUpdatedAt,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, getErr := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: c.ID, CompanyID: c.CompanyID}); getErr != nil {
+				if errors.Is(getErr, pgx.ErrNoRows) {
+					return nil, customer.ErrNotFound
+				}
+
+				return nil, fmt.Errorf("get customer by id: %w", getErr)
+			}
+
+			return nil, customer.ErrUpdateConflict
+		}
+
+		return nil, mapCustomerWriteError(err)
+	}
+
+	result := toCustomerDomain(row)
+	updated := &result
+
+	if err := updateDetails(ctx, r.queries, row.ID, c); err != nil {
+		return nil, err
+	}
+
+	copyDetails(updated, c)
+
+	return updated, nil
+}
+
+func updateDetails(ctx context.Context, q *Queries, customerID uuid.UUID, c *customer.Customer) error {
+	switch c.Kind {
+	case customer.KindCompany:
+		if c.Company == nil {
+			return customer.ErrInvalidKind
+		}
+
+		_, err := q.UpdateCompanyDetails(ctx, UpdateCompanyDetailsParams{
+			ID:                 customerID,
+			LegalName:          c.Company.LegalName,
+			LegalNameShort:     textParam(c.Company.LegalNameShort),
+			RegistrationNumber: textParam(c.Company.RegistrationNumber),
+			CountryCode:        textParam(c.Company.CountryCode),
+		})
+		if err != nil {
+			return fmt.Errorf("update company details: %w", err)
+		}
+	case customer.KindIndividual:
+		if c.Individual == nil {
+			return customer.ErrInvalidKind
+		}
+
+		_, err := q.UpdateIndividualDetails(ctx, UpdateIndividualDetailsParams{
+			ID:         customerID,
+			FirstName:  c.Individual.FirstName,
+			LastName:   c.Individual.LastName,
+			MiddleName: textParam(c.Individual.MiddleName),
+			BirthDate:  dateParam(c.Individual.BirthDate),
+		})
+		if err != nil {
+			return fmt.Errorf("update individual details: %w", err)
+		}
+	default:
+		return customer.ErrInvalidKind
+	}
+
+	return nil
 }
 
 func (r *Repository) ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]customer.Customer, error) {
@@ -151,7 +232,7 @@ func (r *Repository) ListByBusinessLine(ctx context.Context, companyID, business
 		return nil, fmt.Errorf("%w: %v", customer.ErrInvalidPagination, err)
 	}
 
-	rows, err := r.queries().ListCustomersByBusinessLine(ctx, ListCustomersByBusinessLineParams{
+	rows, err := r.queries.ListCustomersByBusinessLine(ctx, ListCustomersByBusinessLineParams{
 		CompanyID:      companyID,
 		BusinessLineID: businessLineID,
 		Limit:          int32(limit),
@@ -170,7 +251,7 @@ func (r *Repository) ListByBusinessLine(ctx context.Context, companyID, business
 }
 
 func (r *Repository) CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error) {
-	count, err := r.queries().CountCustomersByBusinessLine(ctx, CountCustomersByBusinessLineParams{
+	count, err := r.queries.CountCustomersByBusinessLine(ctx, CountCustomersByBusinessLineParams{
 		CompanyID:      companyID,
 		BusinessLineID: businessLineID,
 	})
@@ -182,7 +263,7 @@ func (r *Repository) CountByBusinessLine(ctx context.Context, companyID, busines
 }
 
 func (r *Repository) UpdateState(ctx context.Context, id, companyID uuid.UUID, currentState, nextState customer.State, updatedAt time.Time) (*customer.Customer, error) {
-	row, err := r.queries().UpdateCustomerState(ctx, UpdateCustomerStateParams{
+	row, err := r.queries.UpdateCustomerState(ctx, UpdateCustomerStateParams{
 		State:     string(nextState),
 		UpdatedAt: updatedAt,
 		ID:        id,
@@ -191,7 +272,7 @@ func (r *Repository) UpdateState(ctx context.Context, id, companyID uuid.UUID, c
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			if _, getErr := r.queries().GetCustomerByID(ctx, GetCustomerByIDParams{ID: id, CompanyID: companyID}); getErr != nil {
+			if _, getErr := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: id, CompanyID: companyID}); getErr != nil {
 				if errors.Is(getErr, pgx.ErrNoRows) {
 					return nil, customer.ErrNotFound
 				}
@@ -210,7 +291,7 @@ func (r *Repository) UpdateState(ctx context.Context, id, companyID uuid.UUID, c
 }
 
 func (r *Repository) CreateBankAccount(ctx context.Context, companyID uuid.UUID, a *customer.BankAccount) (*customer.BankAccount, error) {
-	row, err := r.queries().CreateBankAccount(ctx, CreateBankAccountParams{
+	row, err := r.queries.CreateBankAccount(ctx, CreateBankAccountParams{
 		CustomerID:           a.CustomerID,
 		CompanyID:            companyID,
 		Label:                textParam(a.Label),
@@ -239,7 +320,7 @@ func (r *Repository) CreateBankAccount(ctx context.Context, companyID uuid.UUID,
 }
 
 func (r *Repository) GetBankAccountByID(ctx context.Context, companyID, id, customerID uuid.UUID) (*customer.BankAccount, error) {
-	row, err := r.queries().GetBankAccountByID(ctx, GetBankAccountByIDParams{
+	row, err := r.queries.GetBankAccountByID(ctx, GetBankAccountByIDParams{
 		ID:         id,
 		CustomerID: customerID,
 		CompanyID:  companyID,
@@ -257,7 +338,7 @@ func (r *Repository) GetBankAccountByID(ctx context.Context, companyID, id, cust
 }
 
 func (r *Repository) ListBankAccounts(ctx context.Context, companyID, customerID uuid.UUID) ([]customer.BankAccount, error) {
-	rows, err := r.queries().ListBankAccountsByCustomer(ctx, ListBankAccountsByCustomerParams{
+	rows, err := r.queries.ListBankAccountsByCustomer(ctx, ListBankAccountsByCustomerParams{
 		CustomerID: customerID,
 		CompanyID:  companyID,
 	})
@@ -274,7 +355,7 @@ func (r *Repository) ListBankAccounts(ctx context.Context, companyID, customerID
 }
 
 func (r *Repository) CloseBankAccount(ctx context.Context, companyID, id, customerID uuid.UUID, validTo time.Time) (*customer.BankAccount, error) {
-	row, err := r.queries().CloseBankAccount(ctx, CloseBankAccountParams{
+	row, err := r.queries.CloseBankAccount(ctx, CloseBankAccountParams{
 		ValidTo:    timestamptzParam(validTo),
 		UpdatedAt:  validTo,
 		ID:         id,
@@ -283,7 +364,7 @@ func (r *Repository) CloseBankAccount(ctx context.Context, companyID, id, custom
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			if _, getErr := r.queries().GetBankAccountByID(ctx, GetBankAccountByIDParams{
+			if _, getErr := r.queries.GetBankAccountByID(ctx, GetBankAccountByIDParams{
 				ID:         id,
 				CustomerID: customerID,
 				CompanyID:  companyID,

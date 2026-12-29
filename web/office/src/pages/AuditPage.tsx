@@ -30,6 +30,7 @@ const ACTION_LABELS: Record<string, string> = {
   'user.state_changed': 'User state changed',
   'business_line.created': 'Business line created',
   'customer.created': 'Customer created',
+  'customer.updated': 'Customer updated',
   'customer.state_changed': 'Customer state changed',
   'customer.archived': 'Customer archived',
 };

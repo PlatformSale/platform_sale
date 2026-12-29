@@ -87,6 +87,15 @@ export interface CreateCustomerPayload {
   individual?: CreateIndividualDetailsPayload;
 }
 
+export interface UpdateCustomerPayload {
+  name: string;
+  email: string;
+  tax_id: string;
+  expected_updated_at: string;
+  company?: CreateCompanyDetailsPayload;
+  individual?: CreateIndividualDetailsPayload;
+}
+
 export interface CustomerResponse {
   customer: Customer;
 }
@@ -133,6 +142,13 @@ export async function listCustomers({
 export async function createCustomer(payload: CreateCustomerPayload): Promise<CustomerResponse> {
   return apiRequest<CustomerResponse>(`${OFFICE_API_PREFIX}/customers`, {
     method: 'POST',
+    body: payload,
+  });
+}
+
+export async function updateCustomer(id: string, payload: UpdateCustomerPayload): Promise<CustomerResponse> {
+  return apiRequest<CustomerResponse>(`${OFFICE_API_PREFIX}/customers/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
     body: payload,
   });
 }

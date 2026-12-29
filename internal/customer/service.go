@@ -7,11 +7,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
 )
 
 type Repository interface {
 	Create(ctx context.Context, c *Customer) (*Customer, error)
+	Update(ctx context.Context, c *Customer, expectedUpdatedAt time.Time) (*Customer, error)
 	GetByID(ctx context.Context, id, companyID uuid.UUID) (*Customer, error)
 	ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]Customer, error)
 	CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error)
@@ -24,36 +26,142 @@ type Repository interface {
 
 type Service struct {
 	repository Repository
+	transactor Transactor
 	now        func() time.Time
 }
 
-func NewService(repository Repository, now func() time.Time) *Service {
+func NewService(repository Repository, transactor Transactor, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
 
 	return &Service{
 		repository: repository,
+		transactor: transactor,
 		now:        now,
 	}
 }
 
-func (s *Service) CreateCompany(ctx context.Context, input CreateCompanyInput) (*Customer, error) {
-	c, err := NewCompanyCustomer(input, s.now())
+func (s *Service) CreateCompany(ctx context.Context, actor audit.Actor, input CreateCompanyInput) (*Customer, error) {
+	var created *Customer
+
+	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		c, err := NewCompanyCustomer(input, s.now())
+		if err != nil {
+			return err
+		}
+
+		created, err = repos.Customers.Create(ctx, c)
+		if err != nil {
+			return err
+		}
+
+		entry, err := newCustomerCreatedEntry(created, actor, created.CreatedAt)
+		if err != nil {
+			return err
+		}
+
+		return recordAudit(ctx, repos.Audit, entry)
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	return s.repository.Create(ctx, c)
+	return created, nil
 }
 
-func (s *Service) CreateIndividual(ctx context.Context, input CreateIndividualInput) (*Customer, error) {
-	c, err := NewIndividualCustomer(input, s.now())
+func (s *Service) CreateIndividual(ctx context.Context, actor audit.Actor, input CreateIndividualInput) (*Customer, error) {
+	var created *Customer
+
+	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		c, err := NewIndividualCustomer(input, s.now())
+		if err != nil {
+			return err
+		}
+
+		created, err = repos.Customers.Create(ctx, c)
+		if err != nil {
+			return err
+		}
+
+		entry, err := newCustomerCreatedEntry(created, actor, created.CreatedAt)
+		if err != nil {
+			return err
+		}
+
+		return recordAudit(ctx, repos.Audit, entry)
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	return s.repository.Create(ctx, c)
+	return created, nil
+}
+
+func (s *Service) UpdateCompany(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, input UpdateCompanyInput) (*Customer, error) {
+	var updated *Customer
+
+	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		current, err := repos.Customers.GetByID(ctx, id, companyID)
+		if err != nil {
+			return err
+		}
+
+		before := *current
+		if err := current.ApplyCompanyUpdate(input, s.now()); err != nil {
+			return err
+		}
+
+		updated, err = repos.Customers.Update(ctx, current, input.ExpectedUpdatedAt)
+		if err != nil {
+			return err
+		}
+
+		entry, err := newCustomerUpdatedEntry(&before, updated, actor, updated.UpdatedAt)
+		if err != nil {
+			return err
+		}
+
+		return recordAudit(ctx, repos.Audit, entry)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return updated, nil
+}
+
+func (s *Service) UpdateIndividual(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, input UpdateIndividualInput) (*Customer, error) {
+	var updated *Customer
+
+	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		current, err := repos.Customers.GetByID(ctx, id, companyID)
+		if err != nil {
+			return err
+		}
+
+		before := *current
+		if err := current.ApplyIndividualUpdate(input, s.now()); err != nil {
+			return err
+		}
+
+		updated, err = repos.Customers.Update(ctx, current, input.ExpectedUpdatedAt)
+		if err != nil {
+			return err
+		}
+
+		entry, err := newCustomerUpdatedEntry(&before, updated, actor, updated.UpdatedAt)
+		if err != nil {
+			return err
+		}
+
+		return recordAudit(ctx, repos.Audit, entry)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return updated, nil
 }
 
 func (s *Service) GetByID(ctx context.Context, id, companyID uuid.UUID) (*Customer, error) {
@@ -72,20 +180,39 @@ func (s *Service) CountByBusinessLine(ctx context.Context, companyID, businessLi
 	return s.repository.CountByBusinessLine(ctx, companyID, businessLineID)
 }
 
-func (s *Service) TransitionState(ctx context.Context, id, companyID uuid.UUID, next State) (*Customer, error) {
-	c, err := s.repository.GetByID(ctx, id, companyID)
+func (s *Service) TransitionState(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, next State) (*Customer, error) {
+	var updated *Customer
+
+	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		current, err := repos.Customers.GetByID(ctx, id, companyID)
+		if err != nil {
+			return err
+		}
+
+		currentState := current.State
+		if err := current.Transition(next); err != nil {
+			return err
+		}
+
+		current.UpdatedAt = s.now().UTC()
+
+		updated, err = repos.Customers.UpdateState(ctx, current.ID, current.CompanyID, currentState, current.State, current.UpdatedAt)
+		if err != nil {
+			return err
+		}
+
+		entry, entryErr := newCustomerStateEntry(currentState, updated.State, actor, updated)
+		if entryErr != nil {
+			return entryErr
+		}
+
+		return recordAudit(ctx, repos.Audit, entry)
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	currentState := c.State
-	if err := c.Transition(next); err != nil {
-		return nil, err
-	}
-
-	c.UpdatedAt = s.now().UTC()
-
-	return s.repository.UpdateState(ctx, c.ID, c.CompanyID, currentState, c.State, c.UpdatedAt)
+	return updated, nil
 }
 
 func (s *Service) CreateBankAccount(ctx context.Context, companyID, customerID uuid.UUID, input CreateBankAccountInput) (*BankAccount, error) {
@@ -132,4 +259,24 @@ func (s *Service) CloseBankAccount(ctx context.Context, companyID, id, customerI
 	}
 
 	return s.repository.CloseBankAccount(ctx, companyID, a.ID, a.CustomerID, a.ValidTo)
+}
+
+func newCustomerStateEntry(from, to State, actor audit.Actor, updated *Customer) (*audit.Entry, error) {
+	if to == StateArchived {
+		return newCustomerArchivedEntry(updated.CompanyID, updated.ID, from, to, actor, updated.UpdatedAt)
+	}
+
+	return newCustomerStateChangedEntry(updated.CompanyID, updated.ID, from, to, actor, updated.UpdatedAt)
+}
+
+func recordAudit(ctx context.Context, recorder AuditRecorder, entry *audit.Entry) error {
+	if entry == nil {
+		return nil
+	}
+
+	if _, err := recorder.Create(ctx, entry); err != nil {
+		return fmt.Errorf("record audit entry: %w", err)
+	}
+
+	return nil
 }

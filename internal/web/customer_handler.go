@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/customer"
 )
 
@@ -22,12 +23,14 @@ const (
 )
 
 type CustomerService interface {
-	CreateCompany(ctx context.Context, input customer.CreateCompanyInput) (*customer.Customer, error)
-	CreateIndividual(ctx context.Context, input customer.CreateIndividualInput) (*customer.Customer, error)
+	CreateCompany(ctx context.Context, actor audit.Actor, input customer.CreateCompanyInput) (*customer.Customer, error)
+	CreateIndividual(ctx context.Context, actor audit.Actor, input customer.CreateIndividualInput) (*customer.Customer, error)
+	UpdateCompany(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, input customer.UpdateCompanyInput) (*customer.Customer, error)
+	UpdateIndividual(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, input customer.UpdateIndividualInput) (*customer.Customer, error)
 	GetByID(ctx context.Context, id, companyID uuid.UUID) (*customer.Customer, error)
 	ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]customer.Customer, error)
 	CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error)
-	TransitionState(ctx context.Context, id, companyID uuid.UUID, next customer.State) (*customer.Customer, error)
+	TransitionState(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, next customer.State) (*customer.Customer, error)
 	CreateBankAccount(ctx context.Context, companyID, customerID uuid.UUID, input customer.CreateBankAccountInput) (*customer.BankAccount, error)
 	ListBankAccounts(ctx context.Context, companyID, customerID uuid.UUID) ([]customer.BankAccount, error)
 	CloseBankAccount(ctx context.Context, companyID, id, customerID uuid.UUID) (*customer.BankAccount, error)
@@ -64,6 +67,7 @@ func (h *CustomerHandler) RegisterRoutes(
 	group.GET("", h.list)
 	group.POST("", h.create)
 	group.GET("/:id", h.get)
+	group.PATCH("/:id", h.update)
 	group.PATCH("/:id/state", h.updateState)
 	group.GET("/:id/bank-accounts", h.listBankAccounts)
 	group.POST("/:id/bank-accounts", h.createBankAccount)
@@ -138,6 +142,15 @@ type createIndividualDetailsRequest struct {
 
 type updateCustomerStateRequest struct {
 	State string `json:"state"`
+}
+
+type updateCustomerRequest struct {
+	Name              string                          `json:"name"`
+	Email             string                          `json:"email"`
+	TaxID             string                          `json:"tax_id"`
+	ExpectedUpdatedAt string                          `json:"expected_updated_at"`
+	Company           *createCompanyDetailsRequest    `json:"company"`
+	Individual        *createIndividualDetailsRequest `json:"individual"`
 }
 
 type createBankAccountRequest struct {
@@ -216,6 +229,11 @@ func (h *CustomerHandler) create(c *gin.Context) {
 		return
 	}
 
+	actor, ok := actorFromSession(c, "create customer")
+	if !ok {
+		return
+	}
+
 	var req createCustomerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		abortJSON(c, http.StatusBadRequest, "invalid_request")
@@ -238,7 +256,7 @@ func (h *CustomerHandler) create(c *gin.Context) {
 			return
 		}
 
-		created, err = h.service.CreateCompany(c.Request.Context(), customer.CreateCompanyInput{
+		created, err = h.service.CreateCompany(c.Request.Context(), actor, customer.CreateCompanyInput{
 			CompanyID:          tenant.ID,
 			BusinessLineID:     businessLineID,
 			Name:               req.Name,
@@ -266,7 +284,7 @@ func (h *CustomerHandler) create(c *gin.Context) {
 			birthDate = parsed.UTC()
 		}
 
-		created, err = h.service.CreateIndividual(c.Request.Context(), customer.CreateIndividualInput{
+		created, err = h.service.CreateIndividual(c.Request.Context(), actor, customer.CreateIndividualInput{
 			CompanyID:      tenant.ID,
 			BusinessLineID: businessLineID,
 			Name:           req.Name,
@@ -287,6 +305,89 @@ func (h *CustomerHandler) create(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusCreated, gin.H{"customer": toCustomerResponse(created)})
+}
+
+func (h *CustomerHandler) update(c *gin.Context) {
+	tenant, ok := tenantOrInternalError(c, "update customer")
+	if !ok {
+		return
+	}
+
+	actor, ok := actorFromSession(c, "update customer")
+	if !ok {
+		return
+	}
+
+	id, ok := parseRequiredUUID(c.Param("id"))
+	if !ok {
+		abortJSON(c, http.StatusBadRequest, "invalid_request")
+		return
+	}
+
+	var req updateCustomerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abortJSON(c, http.StatusBadRequest, "invalid_request")
+		return
+	}
+
+	if req.Company != nil && req.Individual != nil {
+		abortJSON(c, http.StatusBadRequest, "invalid_request")
+		return
+	}
+
+	expectedUpdatedAt, parseErr := time.Parse(time.RFC3339Nano, req.ExpectedUpdatedAt)
+	if parseErr != nil || expectedUpdatedAt.IsZero() {
+		abortJSON(c, http.StatusBadRequest, "invalid_request")
+		return
+	}
+
+	var updated *customer.Customer
+	var err error
+
+	switch {
+	case req.Company != nil:
+		updated, err = h.service.UpdateCompany(c.Request.Context(), actor, id, tenant.ID, customer.UpdateCompanyInput{
+			Name:               req.Name,
+			Email:              req.Email,
+			TaxID:              req.TaxID,
+			LegalName:          req.Company.LegalName,
+			LegalNameShort:     req.Company.LegalNameShort,
+			RegistrationNumber: req.Company.RegistrationNumber,
+			CountryCode:        req.Company.CountryCode,
+			ExpectedUpdatedAt:  expectedUpdatedAt,
+		})
+	case req.Individual != nil:
+		var birthDate time.Time
+		if req.Individual.BirthDate != nil && *req.Individual.BirthDate != "" {
+			parsed, parseErr := time.Parse(birthDateFormat, *req.Individual.BirthDate)
+			if parseErr != nil {
+				abortJSON(c, http.StatusBadRequest, "invalid_request")
+				return
+			}
+
+			birthDate = parsed.UTC()
+		}
+
+		updated, err = h.service.UpdateIndividual(c.Request.Context(), actor, id, tenant.ID, customer.UpdateIndividualInput{
+			Name:              req.Name,
+			Email:             req.Email,
+			TaxID:             req.TaxID,
+			FirstName:         req.Individual.FirstName,
+			LastName:          req.Individual.LastName,
+			MiddleName:        req.Individual.MiddleName,
+			BirthDate:         birthDate,
+			ExpectedUpdatedAt: expectedUpdatedAt,
+		})
+	default:
+		abortJSON(c, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if err != nil {
+		writeCustomerError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"customer": toCustomerResponse(updated)})
 }
 
 func (h *CustomerHandler) get(c *gin.Context) {
@@ -316,6 +417,11 @@ func (h *CustomerHandler) updateState(c *gin.Context) {
 		return
 	}
 
+	actor, ok := actorFromSession(c, "update customer state")
+	if !ok {
+		return
+	}
+
 	id, ok := parseRequiredUUID(c.Param("id"))
 	if !ok {
 		abortJSON(c, http.StatusBadRequest, "invalid_request")
@@ -328,7 +434,7 @@ func (h *CustomerHandler) updateState(c *gin.Context) {
 		return
 	}
 
-	updated, err := h.service.TransitionState(c.Request.Context(), id, tenant.ID, customer.State(req.State))
+	updated, err := h.service.TransitionState(c.Request.Context(), actor, id, tenant.ID, customer.State(req.State))
 	if err != nil {
 		writeCustomerError(c, err)
 		return
@@ -436,6 +542,17 @@ func parseRequiredUUID(raw string) (uuid.UUID, bool) {
 	}
 
 	return parsed, true
+}
+
+func actorFromSession(c *gin.Context, action string) (audit.Actor, bool) {
+	current, ok := SessionFromContext(c)
+	if !ok || current.UserID == uuid.Nil {
+		slog.Error(action, "error", "current user is missing from session")
+		abortJSON(c, http.StatusInternalServerError, "internal_error")
+		return audit.Actor{}, false
+	}
+
+	return audit.UserActor(current.UserID), true
 }
 
 func parseCustomerPagination(c *gin.Context) (int, int, int, string) {
@@ -567,6 +684,8 @@ func writeCustomerError(c *gin.Context, err error) {
 		abortJSON(c, http.StatusConflict, "tax_id_taken")
 	case errors.Is(err, customer.ErrStateConflict):
 		abortJSON(c, http.StatusConflict, "state_conflict")
+	case errors.Is(err, customer.ErrUpdateConflict):
+		abortJSON(c, http.StatusConflict, "conflict")
 	case errors.Is(err, customer.ErrBankAccountStateConflict):
 		abortJSON(c, http.StatusConflict, "bank_account_state_conflict")
 	case errors.Is(err, customer.ErrInvalidName):

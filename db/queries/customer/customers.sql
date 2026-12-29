@@ -41,6 +41,24 @@ SET state = $1, updated_at = $2
 WHERE id = $3 AND company_id = $4 AND state = $5
 RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at;
 
+-- name: UpdateCustomer :one
+UPDATE customers
+SET name = $1, email = $2, tax_id = $3, updated_at = $4
+WHERE id = $5 AND company_id = $6 AND updated_at = sqlc.arg(expected_updated_at)
+RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at;
+
+-- name: UpdateCompanyDetails :one
+UPDATE customer_company_details
+SET legal_name = $1, legal_name_short = $2, registration_number = $3, country_code = $4
+WHERE id = $5
+RETURNING id, legal_name, legal_name_short, registration_number, country_code;
+
+-- name: UpdateIndividualDetails :one
+UPDATE customer_individual_details
+SET first_name = $1, last_name = $2, middle_name = $3, birth_date = $4
+WHERE id = $5
+RETURNING id, first_name, last_name, middle_name, birth_date;
+
 -- name: BusinessLineBelongsToCompany :one
 SELECT EXISTS (
     SELECT 1 FROM business_lines WHERE id = $1 AND company_id = $2

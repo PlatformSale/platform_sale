@@ -155,7 +155,8 @@ func run() error {
 	}
 
 	customerRepository := customerpostgres.NewRepository(pool)
-	customerService := customer.NewService(customerRepository, nil)
+	customerTransactor := customerpostgres.NewTransactor(pool)
+	customerService := customer.NewService(customerRepository, customerTransactor, nil)
 	companyService := company.NewService(companies, nil)
 	businessLineHandler, err := web.NewBusinessLineHandler(companyService)
 	if err != nil {

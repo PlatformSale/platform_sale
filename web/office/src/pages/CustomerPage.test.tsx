@@ -26,6 +26,7 @@ vi.mock('../api/customers', () => ({
   listCustomers: vi.fn(),
   createCustomer: vi.fn(),
   getCustomer: vi.fn(),
+  updateCustomer: vi.fn(),
   transitionCustomerState: vi.fn(),
   listBankAccounts: vi.fn(),
   createBankAccount: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('../api/customers', () => ({
 const mockedGetMe = vi.mocked(authApi.getMe);
 const mockedListBusinessLines = vi.mocked(businessLinesApi.listBusinessLines);
 const mockedGetCustomer = vi.mocked(customersApi.getCustomer);
+const mockedUpdateCustomer = vi.mocked(customersApi.updateCustomer);
 const mockedTransitionCustomerState = vi.mocked(customersApi.transitionCustomerState);
 const mockedListBankAccounts = vi.mocked(customersApi.listBankAccounts);
 
@@ -169,6 +171,38 @@ describe('CustomerPage', () => {
     ).toBeInTheDocument();
     await waitFor(() => expect(mockedGetCustomer).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('Archived')).toBeInTheDocument();
+  });
+
+  it('edits the customer and applies the returned customer', async () => {
+    mockedGetCustomer.mockResolvedValueOnce({ customer: companyCustomer });
+    mockedUpdateCustomer.mockResolvedValue({ customer: { ...companyCustomer, email: 'new@acme.test' } });
+    const user = userEvent.setup();
+    renderCustomer();
+
+    await screen.findByRole('heading', { name: 'Acme LLC' });
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+
+    const emailInput = await screen.findByLabelText('Email');
+    await user.clear(emailInput);
+    await user.type(emailInput, 'new@acme.test');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(mockedUpdateCustomer).toHaveBeenCalledWith('c-1', {
+        name: 'Acme LLC',
+        email: 'new@acme.test',
+        tax_id: '7701234567',
+        expected_updated_at: '2026-12-28T12:00:00Z',
+        company: {
+          legal_name: 'Acme LLC',
+          legal_name_short: 'Acme',
+          registration_number: 'REG-1',
+          country_code: 'US',
+        },
+      }),
+    );
+    expect(mockedGetCustomer).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('new@acme.test')).toBeInTheDocument();
   });
 
   it('shows a not-found state for a missing customer', async () => {
