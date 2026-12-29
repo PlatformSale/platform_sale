@@ -13,7 +13,7 @@ import (
 
 type Repository interface {
 	Create(ctx context.Context, c *Customer) (*Customer, error)
-	Update(ctx context.Context, c *Customer, expectedUpdatedAt time.Time) (*Customer, error)
+	Update(ctx context.Context, c *Customer, expectedUpdatedAt *time.Time) (*Customer, error)
 	GetByID(ctx context.Context, id, companyID uuid.UUID) (*Customer, error)
 	ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]Customer, error)
 	CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error)
@@ -21,6 +21,7 @@ type Repository interface {
 	CreateBankAccount(ctx context.Context, companyID uuid.UUID, a *BankAccount) (*BankAccount, error)
 	GetBankAccountByID(ctx context.Context, companyID, id, customerID uuid.UUID) (*BankAccount, error)
 	ListBankAccounts(ctx context.Context, companyID, customerID uuid.UUID) ([]BankAccount, error)
+	UpdateBankAccount(ctx context.Context, companyID uuid.UUID, a *BankAccount, expectedUpdatedAt *time.Time) (*BankAccount, error)
 	CloseBankAccount(ctx context.Context, companyID, id, customerID uuid.UUID, validTo time.Time) (*BankAccount, error)
 }
 
@@ -111,6 +112,10 @@ func (s *Service) UpdateCompany(ctx context.Context, actor audit.Actor, id, comp
 		if err := current.ApplyCompanyUpdate(input, s.now()); err != nil {
 			return err
 		}
+		if *current == before && input.ExpectedUpdatedAt == nil {
+			updated = current
+			return nil
+		}
 
 		updated, err = repos.Customers.Update(ctx, current, input.ExpectedUpdatedAt)
 		if err != nil {
@@ -143,6 +148,10 @@ func (s *Service) UpdateIndividual(ctx context.Context, actor audit.Actor, id, c
 		before := *current
 		if err := current.ApplyIndividualUpdate(input, s.now()); err != nil {
 			return err
+		}
+		if *current == before && input.ExpectedUpdatedAt == nil {
+			updated = current
+			return nil
 		}
 
 		updated, err = repos.Customers.Update(ctx, current, input.ExpectedUpdatedAt)
@@ -215,17 +224,36 @@ func (s *Service) TransitionState(ctx context.Context, actor audit.Actor, id, co
 	return updated, nil
 }
 
-func (s *Service) CreateBankAccount(ctx context.Context, companyID, customerID uuid.UUID, input CreateBankAccountInput) (*BankAccount, error) {
-	if _, err := s.repository.GetByID(ctx, customerID, companyID); err != nil {
-		return nil, err
-	}
+func (s *Service) CreateBankAccount(ctx context.Context, actor audit.Actor, companyID, customerID uuid.UUID, input CreateBankAccountInput) (*BankAccount, error) {
+	var created *BankAccount
 
-	a, err := NewBankAccount(customerID, input, s.now())
+	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		if _, err := repos.Customers.GetByID(ctx, customerID, companyID); err != nil {
+			return err
+		}
+
+		a, err := NewBankAccount(customerID, input, s.now())
+		if err != nil {
+			return err
+		}
+
+		created, err = repos.Customers.CreateBankAccount(ctx, companyID, a)
+		if err != nil {
+			return err
+		}
+
+		entry, err := newBankAccountCreatedEntry(companyID, created, actor, created.CreatedAt)
+		if err != nil {
+			return err
+		}
+
+		return recordAudit(ctx, repos.Audit, entry)
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	return s.repository.CreateBankAccount(ctx, companyID, a)
+	return created, nil
 }
 
 func (s *Service) GetBankAccountByID(ctx context.Context, companyID, id, customerID uuid.UUID) (*BankAccount, error) {
@@ -244,21 +272,82 @@ func (s *Service) ListBankAccounts(ctx context.Context, companyID, customerID uu
 	return s.repository.ListBankAccounts(ctx, companyID, customerID)
 }
 
-func (s *Service) CloseBankAccount(ctx context.Context, companyID, id, customerID uuid.UUID) (*BankAccount, error) {
-	if _, err := s.repository.GetByID(ctx, customerID, companyID); err != nil {
-		return nil, err
-	}
+func (s *Service) UpdateBankAccount(ctx context.Context, actor audit.Actor, companyID, id, customerID uuid.UUID, input UpdateBankAccountInput) (*BankAccount, error) {
+	var updated *BankAccount
 
-	a, err := s.repository.GetBankAccountByID(ctx, companyID, id, customerID)
+	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		if _, err := repos.Customers.GetByID(ctx, customerID, companyID); err != nil {
+			return err
+		}
+
+		current, err := repos.Customers.GetBankAccountByID(ctx, companyID, id, customerID)
+		if err != nil {
+			return err
+		}
+
+		before := *current
+		if err := current.ApplyUpdate(input, s.now()); err != nil {
+			return err
+		}
+		if *current == before && input.ExpectedUpdatedAt == nil {
+			updated = current
+			return nil
+		}
+
+		updated, err = repos.Customers.UpdateBankAccount(ctx, companyID, current, input.ExpectedUpdatedAt)
+		if err != nil {
+			return err
+		}
+
+		entry, err := newBankAccountUpdatedEntry(companyID, &before, updated, actor, updated.UpdatedAt)
+		if err != nil {
+			return err
+		}
+
+		return recordAudit(ctx, repos.Audit, entry)
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	if err := a.Close(s.now()); err != nil {
+	return updated, nil
+}
+
+func (s *Service) CloseBankAccount(ctx context.Context, actor audit.Actor, companyID, id, customerID uuid.UUID) (*BankAccount, error) {
+	var closed *BankAccount
+
+	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
+		if _, err := repos.Customers.GetByID(ctx, customerID, companyID); err != nil {
+			return err
+		}
+
+		a, err := repos.Customers.GetBankAccountByID(ctx, companyID, id, customerID)
+		if err != nil {
+			return err
+		}
+
+		before := *a
+		if err := a.Close(s.now()); err != nil {
+			return err
+		}
+
+		closed, err = repos.Customers.CloseBankAccount(ctx, companyID, a.ID, a.CustomerID, a.ValidTo)
+		if err != nil {
+			return err
+		}
+
+		entry, err := newBankAccountClosedEntry(companyID, &before, closed, actor, closed.UpdatedAt)
+		if err != nil {
+			return err
+		}
+
+		return recordAudit(ctx, repos.Audit, entry)
+	})
+	if err != nil {
 		return nil, err
 	}
 
-	return s.repository.CloseBankAccount(ctx, companyID, a.ID, a.CustomerID, a.ValidTo)
+	return closed, nil
 }
 
 func newCustomerStateEntry(from, to State, actor audit.Actor, updated *Customer) (*audit.Entry, error) {

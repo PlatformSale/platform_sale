@@ -37,6 +37,132 @@ func newAuditEntry(
 	}, nil
 }
 
+func newBankAccountAuditEntry(
+	companyID, customerID, bankAccountID uuid.UUID,
+	actor audit.Actor,
+	action string,
+	changes map[string][2]any,
+	createdAt time.Time,
+) (*audit.Entry, error) {
+	raw, err := json.Marshal(changes)
+	if err != nil {
+		return nil, fmt.Errorf("marshal audit changes: %w", err)
+	}
+
+	return &audit.Entry{
+		CompanyID:      companyID,
+		Actor:          actor,
+		RootEntityType: audit.EntityTypeCustomer,
+		RootEntityID:   customerID,
+		EntityType:     audit.EntityTypeBankAccount,
+		EntityID:       bankAccountID,
+		Action:         action,
+		Changes:        audit.NormalizeChanges(raw),
+		CreatedAt:      createdAt,
+	}, nil
+}
+
+type bankAccountAuditField struct {
+	name   string
+	always bool
+	value  func(*BankAccount) string
+}
+
+var bankAccountAuditFields = []bankAccountAuditField{
+	{name: "label", value: func(a *BankAccount) string { return a.Label }},
+	{name: "bank_name", always: true, value: func(a *BankAccount) string { return a.BankName }},
+	{name: "bank_identifier", value: func(a *BankAccount) string { return a.BankIdentifier }},
+	{name: "account_number", always: true, value: func(a *BankAccount) string { return a.AccountNumber }},
+	{name: "iban", value: func(a *BankAccount) string { return a.IBAN }},
+	{name: "correspondent_account", value: func(a *BankAccount) string { return a.CorrespondentAccount }},
+	{name: "currency_code", always: true, value: func(a *BankAccount) string { return a.CurrencyCode }},
+}
+
+func newBankAccountCreatedEntry(companyID uuid.UUID, a *BankAccount, actor audit.Actor, createdAt time.Time) (*audit.Entry, error) {
+	changes := map[string][2]any{
+		"state": [2]any{nil, string(a.State)},
+	}
+	for _, field := range bankAccountAuditFields {
+		value := bankAccountAuditFieldValue(a, field)
+		if field.always || value != "" {
+			changes[field.name] = [2]any{nil, value}
+		}
+	}
+
+	return newBankAccountAuditEntry(
+		companyID,
+		a.CustomerID,
+		a.ID,
+		actor,
+		audit.ActionBankAccountCreated,
+		changes,
+		createdAt,
+	)
+}
+
+func newBankAccountUpdatedEntry(companyID uuid.UUID, before, after *BankAccount, actor audit.Actor, createdAt time.Time) (*audit.Entry, error) {
+	changes := diffBankAccount(before, after)
+	if len(changes) == 0 {
+		return nil, nil
+	}
+
+	return newBankAccountAuditEntry(
+		companyID,
+		after.CustomerID,
+		after.ID,
+		actor,
+		audit.ActionBankAccountUpdated,
+		changes,
+		createdAt,
+	)
+}
+
+func newBankAccountClosedEntry(companyID uuid.UUID, before, after *BankAccount, actor audit.Actor, createdAt time.Time) (*audit.Entry, error) {
+	changes := map[string][2]any{
+		"state": [2]any{string(before.State), string(after.State)},
+	}
+	if before.ValidTo.IsZero() {
+		changes["valid_to"] = [2]any{nil, after.ValidTo.UTC().Format(time.RFC3339Nano)}
+	} else {
+		changes["valid_to"] = [2]any{
+			before.ValidTo.UTC().Format(time.RFC3339Nano),
+			after.ValidTo.UTC().Format(time.RFC3339Nano),
+		}
+	}
+
+	return newBankAccountAuditEntry(
+		companyID,
+		after.CustomerID,
+		after.ID,
+		actor,
+		audit.ActionBankAccountClosed,
+		changes,
+		createdAt,
+	)
+}
+
+func diffBankAccount(before, after *BankAccount) map[string][2]any {
+	changes := make(map[string][2]any)
+
+	for _, field := range bankAccountAuditFields {
+		oldValue := bankAccountAuditFieldValue(before, field)
+		newValue := bankAccountAuditFieldValue(after, field)
+		if oldValue != newValue {
+			changes[field.name] = [2]any{oldValue, newValue}
+		}
+	}
+
+	return changes
+}
+
+func bankAccountAuditFieldValue(a *BankAccount, field bankAccountAuditField) string {
+	if a == nil {
+		return ""
+	}
+
+	return field.value(a)
+}
+
 func newCustomerCreatedEntry(c *Customer, actor audit.Actor, createdAt time.Time) (*audit.Entry, error) {
 	changes := map[string][2]any{
 		"kind":             [2]any{nil, string(c.Kind)},

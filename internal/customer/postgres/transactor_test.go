@@ -83,6 +83,49 @@ func TestCustomerTransactorRollsBackCustomerAndAuditOnError(t *testing.T) {
 	require.Equal(t, 0, countAuditEntries(t, ctx, pool, tn.company.ID))
 }
 
+func TestCustomerTransactorAuditsBankAccountMutations(t *testing.T) {
+	transactor, pool := setupCustomerTransactor(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	fixedNow := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	actor := audit.UserActor(uuid.New())
+
+	repository := customerpostgres.NewRepository(pool)
+	service := customer.NewService(repository, transactor, func() time.Time { return fixedNow })
+	customerCreated := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	account, err := service.CreateBankAccount(ctx, actor, tn.company.ID, customerCreated.ID, customer.CreateBankAccountInput{
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+	})
+	require.NoError(t, err)
+
+	label := "Updated"
+	expected := account.UpdatedAt
+	_, err = service.UpdateBankAccount(ctx, actor, tn.company.ID, account.ID, customerCreated.ID, customer.UpdateBankAccountInput{
+		Label:             &label,
+		ExpectedUpdatedAt: &expected,
+	})
+	require.NoError(t, err)
+
+	_, err = service.CloseBankAccount(ctx, actor, tn.company.ID, account.ID, customerCreated.ID)
+	require.NoError(t, err)
+
+	require.Equal(t, 3, countAuditEntries(t, ctx, pool, tn.company.ID))
+
+	var count int
+	err = pool.QueryRow(
+		ctx,
+		"SELECT COUNT(*) FROM audit_logs WHERE company_id = $1 AND root_entity_type = 'customer' AND root_entity_id = $2 AND entity_type = 'bank_account' AND entity_id = $3",
+		tn.company.ID,
+		customerCreated.ID,
+		account.ID,
+	).Scan(&count)
+	require.NoError(t, err)
+	require.Equal(t, 3, count)
+}
+
 func countAuditEntries(t *testing.T, ctx context.Context, pool *pgxpool.Pool, companyID uuid.UUID) int {
 	t.Helper()
 

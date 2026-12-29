@@ -182,7 +182,7 @@ func (r *Repository) GetByID(ctx context.Context, id, companyID uuid.UUID) (*cus
 	return &result, nil
 }
 
-func (r *Repository) Update(ctx context.Context, c *customer.Customer, expectedUpdatedAt time.Time) (*customer.Customer, error) {
+func (r *Repository) Update(ctx context.Context, c *customer.Customer, expectedUpdatedAt *time.Time) (*customer.Customer, error) {
 	var updated *customer.Customer
 	err := r.withinTx(ctx, func(repo *Repository) error {
 		var err error
@@ -196,7 +196,12 @@ func (r *Repository) Update(ctx context.Context, c *customer.Customer, expectedU
 	return updated, nil
 }
 
-func (r *Repository) update(ctx context.Context, c *customer.Customer, expectedUpdatedAt time.Time) (*customer.Customer, error) {
+func (r *Repository) update(ctx context.Context, c *customer.Customer, expectedUpdatedAt *time.Time) (*customer.Customer, error) {
+	var expected pgtype.Timestamptz
+	if expectedUpdatedAt != nil {
+		expected = timestamptzParam(*expectedUpdatedAt)
+	}
+
 	row, err := r.queries.UpdateCustomer(ctx, UpdateCustomerParams{
 		Name:              c.Name,
 		Email:             textParam(c.Email),
@@ -204,7 +209,7 @@ func (r *Repository) update(ctx context.Context, c *customer.Customer, expectedU
 		UpdatedAt:         c.UpdatedAt,
 		ID:                c.ID,
 		CompanyID:         c.CompanyID,
-		ExpectedUpdatedAt: expectedUpdatedAt,
+		ExpectedUpdatedAt: expected,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -398,6 +403,55 @@ func (r *Repository) ListBankAccounts(ctx context.Context, companyID, customerID
 	}
 
 	return accounts, nil
+}
+
+func (r *Repository) UpdateBankAccount(ctx context.Context, companyID uuid.UUID, a *customer.BankAccount, expectedUpdatedAt *time.Time) (*customer.BankAccount, error) {
+	var expected pgtype.Timestamptz
+	if expectedUpdatedAt != nil {
+		expected = timestamptzParam(*expectedUpdatedAt)
+	}
+
+	row, err := r.queries.UpdateBankAccount(ctx, UpdateBankAccountParams{
+		Label:                textParam(a.Label),
+		BankName:             a.BankName,
+		BankIdentifier:       textParam(a.BankIdentifier),
+		AccountNumber:        a.AccountNumber,
+		Iban:                 textParam(a.IBAN),
+		CorrespondentAccount: textParam(a.CorrespondentAccount),
+		CurrencyCode:         a.CurrencyCode,
+		UpdatedAt:            a.UpdatedAt,
+		ID:                   a.ID,
+		CustomerID:           a.CustomerID,
+		CompanyID:            companyID,
+		ExpectedUpdatedAt:    expected,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			found, getErr := r.queries.GetBankAccountByID(ctx, GetBankAccountByIDParams{
+				ID:         a.ID,
+				CustomerID: a.CustomerID,
+				CompanyID:  companyID,
+			})
+			if getErr != nil {
+				if errors.Is(getErr, pgx.ErrNoRows) {
+					return nil, customer.ErrBankAccountNotFound
+				}
+
+				return nil, fmt.Errorf("get bank account by id: %w", getErr)
+			}
+
+			if customer.BankAccountState(found.State) != customer.BankAccountStateActive {
+				return nil, customer.ErrInvalidBankAccountState
+			}
+
+			return nil, customer.ErrBankAccountUpdateConflict
+		}
+
+		return nil, fmt.Errorf("update bank account: %w", err)
+	}
+
+	result := toBankAccountDomain(row)
+	return &result, nil
 }
 
 func (r *Repository) CloseBankAccount(ctx context.Context, companyID, id, customerID uuid.UUID, validTo time.Time) (*customer.BankAccount, error) {

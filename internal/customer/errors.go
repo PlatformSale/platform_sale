@@ -24,4 +24,5 @@ var (
 	ErrInvalidBankAccountTransition = errors.New("invalid bank account state transition")
 	ErrBankAccountNotFound          = errors.New("bank account not found")
 	ErrBankAccountStateConflict     = errors.New("bank account state changed concurrently")
+	ErrBankAccountUpdateConflict    = errors.New("bank account changed concurrently")
 )

@@ -13,6 +13,7 @@ const (
 	EntityTypeUser         = "user"
 	EntityTypeBusinessLine = "business_line"
 	EntityTypeCustomer     = "customer"
+	EntityTypeBankAccount  = "bank_account"
 )
 
 const (
@@ -25,6 +26,9 @@ const (
 	ActionCustomerUpdated      = "customer.updated"
 	ActionCustomerArchived     = "customer.archived"
 	ActionCustomerStateChanged = "customer.state_changed"
+	ActionBankAccountCreated   = "bank_account.created"
+	ActionBankAccountUpdated   = "bank_account.updated"
+	ActionBankAccountClosed    = "bank_account.closed"
 )
 
 type Changes json.RawMessage

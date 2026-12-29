@@ -64,6 +64,10 @@ func newCustomerTestEnv(t *testing.T) *customerTestEnv {
 	return env
 }
 
+func (e *customerTestEnv) sessionUserID() uuid.UUID {
+	return e.authenticator.current.UserID
+}
+
 func (e *customerTestEnv) do(t *testing.T, method, path, body string, authenticated, withCSRF bool) *httptest.ResponseRecorder {
 	t.Helper()
 
@@ -143,6 +147,7 @@ type fakeCustomerService struct {
 	transitionErr       error
 
 	createBankAccountCalls     int
+	createBankAccountActor     audit.Actor
 	createBankAccountCompanyID uuid.UUID
 	createBankAccountCustomer  uuid.UUID
 	createBankAccountInput     customer.CreateBankAccountInput
@@ -155,7 +160,17 @@ type fakeCustomerService struct {
 	listBankAccountsRes       []customer.BankAccount
 	listBankAccountsErr       error
 
+	updateBankAccountCalls     int
+	updateBankAccountActor     audit.Actor
+	updateBankAccountCompanyID uuid.UUID
+	updateBankAccountID        uuid.UUID
+	updateBankAccountCustomer  uuid.UUID
+	updateBankAccountInput     customer.UpdateBankAccountInput
+	updateBankAccountRes       *customer.BankAccount
+	updateBankAccountErr       error
+
 	closeBankAccountCalls     int
+	closeBankAccountActor     audit.Actor
 	closeBankAccountCompanyID uuid.UUID
 	closeBankAccountID        uuid.UUID
 	closeBankAccountCustomer  uuid.UUID
@@ -257,8 +272,9 @@ func (s *fakeCustomerService) TransitionState(_ context.Context, actor audit.Act
 	return s.transitionRes, nil
 }
 
-func (s *fakeCustomerService) CreateBankAccount(_ context.Context, companyID, customerID uuid.UUID, input customer.CreateBankAccountInput) (*customer.BankAccount, error) {
+func (s *fakeCustomerService) CreateBankAccount(_ context.Context, actor audit.Actor, companyID, customerID uuid.UUID, input customer.CreateBankAccountInput) (*customer.BankAccount, error) {
 	s.createBankAccountCalls++
+	s.createBankAccountActor = actor
 	s.createBankAccountCompanyID = companyID
 	s.createBankAccountCustomer = customerID
 	s.createBankAccountInput = input
@@ -280,8 +296,23 @@ func (s *fakeCustomerService) ListBankAccounts(_ context.Context, companyID, cus
 	return s.listBankAccountsRes, nil
 }
 
-func (s *fakeCustomerService) CloseBankAccount(_ context.Context, companyID, id, customerID uuid.UUID) (*customer.BankAccount, error) {
+func (s *fakeCustomerService) UpdateBankAccount(_ context.Context, actor audit.Actor, companyID, id, customerID uuid.UUID, input customer.UpdateBankAccountInput) (*customer.BankAccount, error) {
+	s.updateBankAccountCalls++
+	s.updateBankAccountActor = actor
+	s.updateBankAccountCompanyID = companyID
+	s.updateBankAccountID = id
+	s.updateBankAccountCustomer = customerID
+	s.updateBankAccountInput = input
+	if s.updateBankAccountErr != nil {
+		return nil, s.updateBankAccountErr
+	}
+
+	return s.updateBankAccountRes, nil
+}
+
+func (s *fakeCustomerService) CloseBankAccount(_ context.Context, actor audit.Actor, companyID, id, customerID uuid.UUID) (*customer.BankAccount, error) {
 	s.closeBankAccountCalls++
+	s.closeBankAccountActor = actor
 	s.closeBankAccountCompanyID = companyID
 	s.closeBankAccountID = id
 	s.closeBankAccountCustomer = customerID
@@ -290,6 +321,14 @@ func (s *fakeCustomerService) CloseBankAccount(_ context.Context, companyID, id,
 	}
 
 	return s.closeBankAccountRes, nil
+}
+
+func testStringPtr(value string) *string {
+	return &value
+}
+
+func testTimePtr(value time.Time) *time.Time {
+	return &value
 }
 
 func sampleCustomer() *customer.Customer {
@@ -870,14 +909,14 @@ func TestCustomerHandlerUpdate(t *testing.T) {
 		assert.Equal(t, 0, env.service.updateIndividualCalls)
 		assert.Equal(t, updated.ID, env.service.updateCompanyID)
 		assert.Equal(t, customer.UpdateCompanyInput{
-			Name:               "Acme Updated",
-			Email:              "billing@acme.test",
-			TaxID:              "",
-			LegalName:          "Acme Updated Ltd",
-			LegalNameShort:     "Acme",
-			RegistrationNumber: "1234567890",
-			CountryCode:        "US",
-			ExpectedUpdatedAt:  time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC),
+			Name:               testStringPtr("Acme Updated"),
+			Email:              testStringPtr("billing@acme.test"),
+			TaxID:              testStringPtr(""),
+			LegalName:          testStringPtr("Acme Updated Ltd"),
+			LegalNameShort:     testStringPtr("Acme"),
+			RegistrationNumber: testStringPtr("1234567890"),
+			CountryCode:        testStringPtr("US"),
+			ExpectedUpdatedAt:  testTimePtr(time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)),
 		}, env.service.updateCompanyInput)
 
 		assert.JSONEq(t, `{"customer":{
@@ -929,10 +968,18 @@ func TestCustomerHandlerUpdate(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, 1, env.service.updateIndividualCalls)
 		assert.Equal(t, updated.ID, env.service.updateIndividualID)
-		assert.Equal(t, "Jane", env.service.updateIndividualInput.FirstName)
-		assert.Equal(t, "Doe", env.service.updateIndividualInput.LastName)
-		assert.Equal(t, time.Date(1990, 1, 31, 0, 0, 0, 0, time.UTC), env.service.updateIndividualInput.BirthDate)
-		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), env.service.updateIndividualInput.ExpectedUpdatedAt)
+		require.NotNil(t, env.service.updateIndividualInput.Name)
+		assert.Equal(t, "Jane Doe", *env.service.updateIndividualInput.Name)
+		require.NotNil(t, env.service.updateIndividualInput.FirstName)
+		assert.Equal(t, "Jane", *env.service.updateIndividualInput.FirstName)
+		require.NotNil(t, env.service.updateIndividualInput.LastName)
+		assert.Equal(t, "Doe", *env.service.updateIndividualInput.LastName)
+		require.NotNil(t, env.service.updateIndividualInput.MiddleName)
+		assert.Empty(t, *env.service.updateIndividualInput.MiddleName)
+		require.NotNil(t, env.service.updateIndividualInput.BirthDate)
+		assert.Equal(t, time.Date(1990, 1, 31, 0, 0, 0, 0, time.UTC), *env.service.updateIndividualInput.BirthDate)
+		require.NotNil(t, env.service.updateIndividualInput.ExpectedUpdatedAt)
+		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), *env.service.updateIndividualInput.ExpectedUpdatedAt)
 	})
 
 	t.Run("preserves fractional timestamp precision", func(t *testing.T) {
@@ -950,21 +997,114 @@ func TestCustomerHandlerUpdate(t *testing.T) {
 		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+updated.ID.String(), body, true, true)
 
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 123456000, time.UTC), env.service.updateCompanyInput.ExpectedUpdatedAt)
+		require.NotNil(t, env.service.updateCompanyInput.ExpectedUpdatedAt)
+		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 123456000, time.UTC), *env.service.updateCompanyInput.ExpectedUpdatedAt)
 		assert.Contains(t, rec.Body.String(), `"updated_at":"2026-12-28T12:00:00.123456Z"`)
 	})
 
-	t.Run("requires both details kinds", func(t *testing.T) {
+	t.Run("common fields only uses customer kind", func(t *testing.T) {
 		t.Parallel()
 
 		env := newCustomerTestEnv(t)
-		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"name":"Acme"}`, true, true)
-		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
-		assert.Equal(t, 0, env.service.updateCompanyCalls)
-		assert.Equal(t, 0, env.service.updateIndividualCalls)
+		existing := sampleCustomer()
+		updated := sampleCustomer()
+		updated.Name = "Acme Updated"
+		env.service.getByIDRes = existing
+		env.service.updateCompanyRes = updated
 
-		rec = env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"expected_updated_at":"2026-12-28T12:00:00Z","company":{"legal_name":"Acme"},"individual":{"first_name":"A","last_name":"B"}}`, true, true)
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+existing.ID.String(), `{"name":"Acme Updated"}`, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, 1, env.service.getByIDCalls)
+		assert.Equal(t, 1, env.service.updateCompanyCalls)
+		assert.Equal(t, 0, env.service.updateIndividualCalls)
+		assert.Equal(t, customer.UpdateCompanyInput{
+			Name: testStringPtr("Acme Updated"),
+		}, env.service.updateCompanyInput)
+
+		individualEnv := newCustomerTestEnv(t)
+		existingIndividual := sampleCustomer()
+		existingIndividual.Kind = customer.KindIndividual
+		updatedIndividual := *existingIndividual
+		updatedIndividual.Name = "Jane Updated"
+		individualEnv.service.getByIDRes = existingIndividual
+		individualEnv.service.updateIndividualRes = &updatedIndividual
+
+		rec = individualEnv.do(t, http.MethodPatch, "/api/office/customers/"+existingIndividual.ID.String(), `{"name":"Jane Updated"}`, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, 1, individualEnv.service.getByIDCalls)
+		assert.Equal(t, 0, individualEnv.service.updateCompanyCalls)
+		assert.Equal(t, 1, individualEnv.service.updateIndividualCalls)
+		assert.Equal(t, customer.UpdateIndividualInput{
+			Name: testStringPtr("Jane Updated"),
+		}, individualEnv.service.updateIndividualInput)
+	})
+
+	t.Run("partial null and empty values", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		updated := sampleCustomer()
+		env.service.updateCompanyRes = updated
+
+		body := `{
+			"email":null,
+			"tax_id":"",
+			"company":{
+				"legal_name_short":null
+			}
+		}`
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+updated.ID.String(), body, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Nil(t, env.service.updateCompanyInput.Name)
+		require.NotNil(t, env.service.updateCompanyInput.Email)
+		assert.Empty(t, *env.service.updateCompanyInput.Email)
+		require.NotNil(t, env.service.updateCompanyInput.TaxID)
+		assert.Empty(t, *env.service.updateCompanyInput.TaxID)
+		assert.Nil(t, env.service.updateCompanyInput.LegalName)
+		require.NotNil(t, env.service.updateCompanyInput.LegalNameShort)
+		assert.Empty(t, *env.service.updateCompanyInput.LegalNameShort)
+		assert.Nil(t, env.service.updateCompanyInput.RegistrationNumber)
+		assert.Nil(t, env.service.updateCompanyInput.CountryCode)
+		assert.Nil(t, env.service.updateCompanyInput.ExpectedUpdatedAt)
+	})
+
+	t.Run("partial individual fields and null birth date", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		updated := sampleCustomer()
+		updated.Kind = customer.KindIndividual
+		env.service.updateIndividualRes = updated
+
+		body := `{
+			"individual":{
+				"first_name":"Jane",
+				"birth_date":null
+			}
+		}`
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+updated.ID.String(), body, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Nil(t, env.service.updateIndividualInput.Name)
+		assert.Nil(t, env.service.updateIndividualInput.Email)
+		assert.Nil(t, env.service.updateIndividualInput.TaxID)
+		require.NotNil(t, env.service.updateIndividualInput.FirstName)
+		assert.Equal(t, "Jane", *env.service.updateIndividualInput.FirstName)
+		assert.Nil(t, env.service.updateIndividualInput.LastName)
+		assert.Nil(t, env.service.updateIndividualInput.MiddleName)
+		require.NotNil(t, env.service.updateIndividualInput.BirthDate)
+		assert.True(t, env.service.updateIndividualInput.BirthDate.IsZero())
+		assert.Nil(t, env.service.updateIndividualInput.ExpectedUpdatedAt)
+	})
+
+	t.Run("rejects both details kinds", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"expected_updated_at":"2026-12-28T12:00:00Z","company":{"legal_name":"Acme"},"individual":{"first_name":"A","last_name":"B"}}`, true, true)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
 		assert.Equal(t, 0, env.service.updateCompanyCalls)
@@ -1013,10 +1153,22 @@ func TestCustomerHandlerUpdate(t *testing.T) {
 		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
 		assert.Equal(t, 0, env.service.updateCompanyCalls)
 
-		rec = env.do(t, http.MethodPatch, "/api/office/customers/"+uuid.New().String(), `{"company":{"legal_name":"Acme"}}`, true, true)
-		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+		customerID := uuid.New()
+		invalidBodies := []string{
+			`{"expected_updated_at":""}`,
+			`{"expected_updated_at":"bad"}`,
+			`{"expected_updated_at":"0001-01-01T00:00:00Z"}`,
+			`{"email":123}`,
+			`{"company":{"legal_name":123}}`,
+			`{"individual":{"birth_date":"bad"}}`,
+		}
+		for _, body := range invalidBodies {
+			rec = env.do(t, http.MethodPatch, "/api/office/customers/"+customerID.String(), body, true, true)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+		}
 		assert.Equal(t, 0, env.service.updateCompanyCalls)
+		assert.Equal(t, 0, env.service.updateIndividualCalls)
 	})
 
 	t.Run("requires csrf", func(t *testing.T) {
@@ -1113,6 +1265,7 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 		rec := env.do(t, http.MethodPost, "/api/office/customers/"+customerID.String()+"/bank-accounts", body, true, true)
 
 		require.Equal(t, http.StatusCreated, rec.Code)
+		assert.Equal(t, audit.UserActor(env.sessionUserID()), env.service.createBankAccountActor)
 		assert.Equal(t, env.tenant.ID, env.service.createBankAccountCompanyID)
 		assert.Equal(t, customerID, env.service.createBankAccountCustomer)
 		assert.Equal(t, customer.CreateBankAccountInput{
@@ -1154,6 +1307,7 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 		assert.Equal(t, env.tenant.ID, env.service.closeBankAccountCompanyID)
 		assert.Equal(t, closed.ID, env.service.closeBankAccountID)
 		assert.Equal(t, customerID, env.service.closeBankAccountCustomer)
+		assert.Equal(t, audit.UserActor(env.sessionUserID()), env.service.closeBankAccountActor)
 		assert.JSONEq(t, `{"bank_account":{
 			"id":"`+closed.ID.String()+`",
 			"customer_id":"`+customerID.String()+`",
@@ -1170,6 +1324,96 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 			"created_at":"2026-12-28T12:00:00Z",
 			"updated_at":"2026-12-28T12:00:00Z"
 		}}`, rec.Body.String())
+	})
+
+	t.Run("update partial", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		customerID := uuid.New()
+		updated := sampleBankAccount(customerID)
+		updated.Label = "Updated"
+		updated.UpdatedAt = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+		env.service.updateBankAccountRes = updated
+
+		body := `{
+			"label":"Updated",
+			"expected_updated_at":"2026-12-28T12:00:00.123456Z"
+		}`
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+customerID.String()+"/bank-accounts/"+updated.ID.String(), body, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, 1, env.service.updateBankAccountCalls)
+		assert.Equal(t, audit.UserActor(env.sessionUserID()), env.service.updateBankAccountActor)
+		assert.Equal(t, env.tenant.ID, env.service.updateBankAccountCompanyID)
+		assert.Equal(t, updated.ID, env.service.updateBankAccountID)
+		assert.Equal(t, customerID, env.service.updateBankAccountCustomer)
+		require.NotNil(t, env.service.updateBankAccountInput.Label)
+		assert.Equal(t, "Updated", *env.service.updateBankAccountInput.Label)
+		assert.Nil(t, env.service.updateBankAccountInput.BankName)
+		assert.Nil(t, env.service.updateBankAccountInput.BankIdentifier)
+		assert.Nil(t, env.service.updateBankAccountInput.AccountNumber)
+		assert.Nil(t, env.service.updateBankAccountInput.IBAN)
+		assert.Nil(t, env.service.updateBankAccountInput.CorrespondentAccount)
+		assert.Nil(t, env.service.updateBankAccountInput.CurrencyCode)
+		require.NotNil(t, env.service.updateBankAccountInput.ExpectedUpdatedAt)
+		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 123456000, time.UTC), *env.service.updateBankAccountInput.ExpectedUpdatedAt)
+		assert.JSONEq(t, `{"bank_account":{
+			"id":"`+updated.ID.String()+`",
+			"customer_id":"`+customerID.String()+`",
+			"label":"Updated",
+			"bank_name":"Test Bank",
+			"bank_identifier":"",
+			"account_number":"1234567890",
+			"iban":"",
+			"correspondent_account":"",
+			"currency_code":"USD",
+			"state":"active",
+			"valid_from":"2026-12-28T12:00:00Z",
+			"valid_to":null,
+			"created_at":"2026-12-28T12:00:00Z",
+			"updated_at":"2026-12-29T12:00:00Z"
+		}}`, rec.Body.String())
+	})
+
+	t.Run("update null and empty clear optional fields", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		customerID := uuid.New()
+		updated := sampleBankAccount(customerID)
+		env.service.updateBankAccountRes = updated
+
+		body := `{
+			"label":null,
+			"bank_identifier":"",
+			"expected_updated_at":null
+		}`
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+customerID.String()+"/bank-accounts/"+updated.ID.String(), body, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotNil(t, env.service.updateBankAccountInput.Label)
+		assert.Empty(t, *env.service.updateBankAccountInput.Label)
+		require.NotNil(t, env.service.updateBankAccountInput.BankIdentifier)
+		assert.Empty(t, *env.service.updateBankAccountInput.BankIdentifier)
+		assert.Nil(t, env.service.updateBankAccountInput.BankName)
+		assert.Nil(t, env.service.updateBankAccountInput.ExpectedUpdatedAt)
+	})
+
+	t.Run("update without expected version", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		customerID := uuid.New()
+		updated := sampleBankAccount(customerID)
+		env.service.updateBankAccountRes = updated
+
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+customerID.String()+"/bank-accounts/"+updated.ID.String(), `{"currency_code":"usd"}`, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotNil(t, env.service.updateBankAccountInput.CurrencyCode)
+		assert.Equal(t, "usd", *env.service.updateBankAccountInput.CurrencyCode)
+		assert.Nil(t, env.service.updateBankAccountInput.ExpectedUpdatedAt)
 	})
 
 	t.Run("error mappings", func(t *testing.T) {
@@ -1244,6 +1488,36 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 				status: http.StatusUnprocessableEntity,
 				code:   "invalid_transition",
 			},
+			{
+				name: "update conflict",
+				setup: func(env *customerTestEnv) {
+					env.service.updateBankAccountErr = customer.ErrBankAccountUpdateConflict
+				},
+				method: http.MethodPatch,
+				path:   "/api/office/customers/" + customerID.String() + "/bank-accounts/" + accountID.String(),
+				status: http.StatusConflict,
+				code:   "conflict",
+			},
+			{
+				name: "update closed account",
+				setup: func(env *customerTestEnv) {
+					env.service.updateBankAccountErr = customer.ErrInvalidBankAccountState
+				},
+				method: http.MethodPatch,
+				path:   "/api/office/customers/" + customerID.String() + "/bank-accounts/" + accountID.String(),
+				status: http.StatusUnprocessableEntity,
+				code:   "invalid_bank_account_state",
+			},
+			{
+				name: "update invalid bank account",
+				setup: func(env *customerTestEnv) {
+					env.service.updateBankAccountErr = customer.ErrInvalidBankAccount
+				},
+				method: http.MethodPatch,
+				path:   "/api/office/customers/" + customerID.String() + "/bank-accounts/" + accountID.String(),
+				status: http.StatusUnprocessableEntity,
+				code:   "invalid_bank_account",
+			},
 		}
 
 		for _, tc := range cases {
@@ -1255,6 +1529,9 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 				body := ""
 				if tc.method == http.MethodPost && strings.HasSuffix(tc.path, "/bank-accounts") {
 					body = `{"bank_name":"Test Bank","account_number":"1234567890","currency_code":"USD"}`
+				}
+				if tc.method == http.MethodPatch {
+					body = `{"label":"Updated"}`
 				}
 				rec := env.do(t, tc.method, tc.path, body, true, true)
 
@@ -1279,8 +1556,36 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 		rec = env.do(t, http.MethodPost, "/api/office/customers/"+uuid.New().String()+"/bank-accounts/bad/close", "", true, true)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+
+		customerID := uuid.New()
+		accountID := uuid.New()
+		rec = env.do(t, http.MethodPatch, "/api/office/customers/"+customerID.String()+"/bank-accounts/"+accountID.String(), `not-json`, true, true)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+
+		rec = env.do(t, http.MethodPatch, "/api/office/customers/bad/bank-accounts/"+accountID.String(), `{"label":"Updated"}`, true, true)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+
+		rec = env.do(t, http.MethodPatch, "/api/office/customers/"+customerID.String()+"/bank-accounts/bad", `{"label":"Updated"}`, true, true)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+
+		invalidExpected := []string{
+			`{"expected_updated_at":""}`,
+			`{"expected_updated_at":"bad"}`,
+			`{"expected_updated_at":"0001-01-01T00:00:00Z"}`,
+			`{"label":123}`,
+		}
+		for _, body := range invalidExpected {
+			rec = env.do(t, http.MethodPatch, "/api/office/customers/"+customerID.String()+"/bank-accounts/"+accountID.String(), body, true, true)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+		}
+
 		assert.Equal(t, 0, env.service.listBankAccountsCalls)
 		assert.Equal(t, 0, env.service.createBankAccountCalls)
+		assert.Equal(t, 0, env.service.updateBankAccountCalls)
 		assert.Equal(t, 0, env.service.closeBankAccountCalls)
 	})
 
@@ -1298,7 +1603,12 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 		rec = env.do(t, http.MethodPost, "/api/office/customers/"+customerID.String()+"/bank-accounts/"+accountID.String()+"/close", "", true, false)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 		assert.JSONEq(t, `{"error":"invalid_csrf"}`, rec.Body.String())
+
+		rec = env.do(t, http.MethodPatch, "/api/office/customers/"+customerID.String()+"/bank-accounts/"+accountID.String(), `{"label":"Updated"}`, true, false)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_csrf"}`, rec.Body.String())
 		assert.Equal(t, 0, env.service.createBankAccountCalls)
+		assert.Equal(t, 0, env.service.updateBankAccountCalls)
 		assert.Equal(t, 0, env.service.closeBankAccountCalls)
 	})
 }

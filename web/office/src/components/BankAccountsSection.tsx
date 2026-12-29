@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Alert, Button, Card, Empty, Popconfirm, Table, Tag, Typography, type TableProps } from 'antd';
+import { Alert, Button, Card, Empty, Popconfirm, Space, Table, Tag, Typography, type TableProps } from 'antd';
 
 import { ApiError } from '../api/client';
 import {
@@ -9,7 +9,7 @@ import {
   type BankAccount,
 } from '../api/customers';
 import { useAuth } from '../auth/AuthProvider';
-import { CreateBankAccountModal } from './CreateBankAccountModal';
+import { BankAccountModal } from './CreateBankAccountModal';
 import { isUnauthorizedError } from '../lib/apiErrors';
 import { displayText, formatDateTime } from '../lib/format';
 
@@ -29,6 +29,7 @@ export function BankAccountsSection({ customerId }: { customerId: string }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<BankAccount | null>(null);
   const [closingId, setClosingId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -71,6 +72,17 @@ export function BankAccountsSection({ customerId }: { customerId: string }) {
     setAccounts((current) => [...current, account]);
     setError(null);
     setActionError(null);
+  };
+
+  const handleUpdated = (account: BankAccount) => {
+    setAccounts((current) => current.map((item) => (item.id === account.id ? account : item)));
+    setError(null);
+    setActionError(null);
+  };
+
+  const handleEditConflict = (message: string) => {
+    setActionError(message);
+    reload();
   };
 
   const handleClose = async (account: BankAccount) => {
@@ -161,16 +173,21 @@ export function BankAccountsSection({ customerId }: { customerId: string }) {
       key: 'actions',
       render: (_value, record) =>
         record.state === 'active' ? (
-          <Popconfirm
-            title="Close this bank account?"
-            okText="Close"
-            cancelText="Cancel"
-            onConfirm={() => void handleClose(record)}
-          >
-            <Button aria-label="Close" size="small" danger loading={closingId === record.id}>
-              Close
+          <Space>
+            <Button aria-label="Edit" size="small" onClick={() => setEditingAccount(record)}>
+              Edit
             </Button>
-          </Popconfirm>
+            <Popconfirm
+              title="Close this bank account?"
+              okText="Close"
+              cancelText="Cancel"
+              onConfirm={() => void handleClose(record)}
+            >
+              <Button aria-label="Close" size="small" danger loading={closingId === record.id}>
+                Close
+              </Button>
+            </Popconfirm>
+          </Space>
         ) : (
           '—'
         ),
@@ -219,11 +236,21 @@ export function BankAccountsSection({ customerId }: { customerId: string }) {
         />
       )}
 
-      <CreateBankAccountModal
+      <BankAccountModal
         open={modalOpen}
         customerId={customerId}
         onClose={() => setModalOpen(false)}
-        onCreated={handleCreated}
+        onSaved={handleCreated}
+        onConflict={handleEditConflict}
+      />
+
+      <BankAccountModal
+        open={editingAccount !== null}
+        customerId={customerId}
+        account={editingAccount ?? undefined}
+        onClose={() => setEditingAccount(null)}
+        onSaved={handleUpdated}
+        onConflict={handleEditConflict}
       />
     </Card>
   );

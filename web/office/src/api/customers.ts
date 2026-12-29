@@ -87,13 +87,27 @@ export interface CreateCustomerPayload {
   individual?: CreateIndividualDetailsPayload;
 }
 
+export interface UpdateCompanyDetailsPayload {
+  legal_name?: string;
+  legal_name_short?: string;
+  registration_number?: string;
+  country_code?: string;
+}
+
+export interface UpdateIndividualDetailsPayload {
+  first_name?: string;
+  last_name?: string;
+  middle_name?: string;
+  birth_date?: string | null;
+}
+
 export interface UpdateCustomerPayload {
-  name: string;
-  email: string;
-  tax_id: string;
-  expected_updated_at: string;
-  company?: CreateCompanyDetailsPayload;
-  individual?: CreateIndividualDetailsPayload;
+  name?: string;
+  email?: string;
+  tax_id?: string;
+  expected_updated_at?: string;
+  company?: UpdateCompanyDetailsPayload;
+  individual?: UpdateIndividualDetailsPayload;
 }
 
 export interface CustomerResponse {
@@ -116,6 +130,17 @@ export interface CreateBankAccountPayload {
   iban: string;
   correspondent_account: string;
   currency_code: string;
+}
+
+export interface UpdateBankAccountPayload {
+  label?: string;
+  bank_name?: string;
+  bank_identifier?: string;
+  account_number?: string;
+  iban?: string;
+  correspondent_account?: string;
+  currency_code?: string;
+  expected_updated_at?: string;
 }
 
 export interface BankAccountResponse {
@@ -178,6 +203,20 @@ export async function createBankAccount(
     `${OFFICE_API_PREFIX}/customers/${encodeURIComponent(customerId)}/bank-accounts`,
     {
       method: 'POST',
+      body: payload,
+    },
+  );
+}
+
+export async function updateBankAccount(
+  customerId: string,
+  accountId: string,
+  payload: UpdateBankAccountPayload,
+): Promise<BankAccountResponse> {
+  return apiRequest<BankAccountResponse>(
+    `${OFFICE_API_PREFIX}/customers/${encodeURIComponent(customerId)}/bank-accounts/${encodeURIComponent(accountId)}`,
+    {
+      method: 'PATCH',
       body: payload,
     },
   );

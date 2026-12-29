@@ -5,17 +5,20 @@ import { Alert, Button, Form, Input, Modal, Space } from 'antd';
 import { ApiError } from '../api/client';
 import {
   createBankAccount,
+  updateBankAccount,
   type BankAccount,
   type CreateBankAccountPayload,
 } from '../api/customers';
 import { useAuth } from '../auth/AuthProvider';
 import { isUnauthorizedError } from '../lib/apiErrors';
 
-interface CreateBankAccountModalProps {
+interface BankAccountModalProps {
   open: boolean;
   customerId: string;
+  account?: BankAccount;
   onClose: () => void;
-  onCreated: (account: BankAccount) => void;
+  onSaved: (account: BankAccount) => void;
+  onConflict: (message: string) => void;
 }
 
 interface BankAccountFormValues {
@@ -32,20 +35,41 @@ function clean(value: string | undefined): string {
   return (value ?? '').trim();
 }
 
+function initialValues(account?: BankAccount): BankAccountFormValues {
+  if (!account) {
+    return {};
+  }
+
+  return {
+    label: account.label,
+    bank_name: account.bank_name,
+    bank_identifier: account.bank_identifier,
+    account_number: account.account_number,
+    iban: account.iban,
+    correspondent_account: account.correspondent_account,
+    currency_code: account.currency_code,
+  };
+}
+
 function BankAccountForm({
   customerId,
+  account,
   onClose,
-  onCreated,
+  onSaved,
+  onConflict,
 }: {
   customerId: string;
+  account?: BankAccount;
   onClose: () => void;
-  onCreated: (account: BankAccount) => void;
+  onSaved: (account: BankAccount) => void;
+  onConflict: (message: string) => void;
 }) {
   const navigate = useNavigate();
   const { signOut } = useAuth();
   const [form] = Form.useForm<BankAccountFormValues>();
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const isEdit = account !== undefined;
 
   const handleSubmit = async (values: BankAccountFormValues) => {
     const payload: CreateBankAccountPayload = {
@@ -61,15 +85,40 @@ function BankAccountForm({
     setSubmitting(true);
     setFormError(null);
     try {
-      const response = await createBankAccount(customerId, payload);
+      const response = isEdit
+        ? await updateBankAccount(customerId, account.id, {
+            ...payload,
+            expected_updated_at: account.updated_at,
+          })
+        : await createBankAccount(customerId, payload);
       form.resetFields();
       onClose();
-      onCreated(response.bank_account);
+      onSaved(response.bank_account);
     } catch (err) {
       if (isUnauthorizedError(err)) {
         signOut();
         navigate('/login', { replace: true });
         return;
+      }
+
+      if (isEdit && err instanceof ApiError) {
+        if (err.code === 'conflict') {
+          onClose();
+          onConflict('The bank account was changed by another user. The list has been reloaded.');
+          return;
+        }
+
+        if (err.code === 'invalid_bank_account_state') {
+          onClose();
+          onConflict('The bank account state changed. The list has been reloaded.');
+          return;
+        }
+
+        if (err.status === 404) {
+          onClose();
+          onConflict('The bank account could not be found. The list has been reloaded.');
+          return;
+        }
       }
 
       if (err instanceof ApiError && err.code === 'invalid_currency_code') {
@@ -83,18 +132,31 @@ function BankAccountForm({
       }
 
       if (err instanceof ApiError && err.status >= 500) {
-        setFormError('Unable to add the bank account right now. Please try again.');
+        setFormError(
+          isEdit
+            ? 'Unable to update the bank account right now. Please try again.'
+            : 'Unable to add the bank account right now. Please try again.',
+        );
         return;
       }
 
-      setFormError('Unable to add the bank account. Check the form and try again.');
+      setFormError(
+        isEdit
+          ? 'Unable to update the bank account. Check the form and try again.'
+          : 'Unable to add the bank account. Check the form and try again.',
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <Form<BankAccountFormValues> form={form} layout="vertical" onFinish={(values) => void handleSubmit(values)}>
+    <Form<BankAccountFormValues>
+      form={form}
+      layout="vertical"
+      initialValues={initialValues(account)}
+      onFinish={(values) => void handleSubmit(values)}
+    >
       {formError && <Alert type="error" showIcon title={formError} className="login-alert" />}
 
       <Form.Item label="Label" name="label" rules={[{ max: 100, message: 'Label must be at most 100 characters.' }]}>
@@ -160,7 +222,7 @@ function BankAccountForm({
             Cancel
           </Button>
           <Button type="primary" htmlType="submit" loading={submitting} disabled={submitting}>
-            Add
+            {isEdit ? 'Save' : 'Add'}
           </Button>
         </Space>
       </Form.Item>
@@ -168,22 +230,28 @@ function BankAccountForm({
   );
 }
 
-export function CreateBankAccountModal({
-  open,
-  customerId,
-  onClose,
-  onCreated,
-}: CreateBankAccountModalProps) {
+export function BankAccountModal({ open, customerId, account, onClose, onSaved, onConflict }: BankAccountModalProps) {
+  const isEdit = account !== undefined;
+
   return (
     <Modal
-      title="Add bank account"
+      title={isEdit ? 'Edit bank account' : 'Add bank account'}
       open={open}
       onCancel={onClose}
       footer={null}
       destroyOnHidden
       width={520}
     >
-      {open && <BankAccountForm customerId={customerId} onClose={onClose} onCreated={onCreated} />}
+      {open && (
+        <BankAccountForm
+          customerId={customerId}
+          account={account}
+          onClose={onClose}
+          onSaved={onSaved}
+          onConflict={onConflict}
+        />
+      )}
     </Modal>
   );
 }
+
