@@ -18,6 +18,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/PlatformSale/platform_sale/internal/apikey"
+	apikeypostgres "github.com/PlatformSale/platform_sale/internal/apikey/postgres"
 	"github.com/PlatformSale/platform_sale/internal/audit"
 	auditpostgres "github.com/PlatformSale/platform_sale/internal/audit/postgres"
 	"github.com/PlatformSale/platform_sale/internal/auth"
@@ -168,8 +170,19 @@ func run() error {
 		return fmt.Errorf("create customer handler: %w", err)
 	}
 
+	apiKeyRepository := apikeypostgres.NewRepository(pool)
+	apiKeyTransactor := apikeypostgres.NewTransactor(pool)
+	apiKeyService, err := apikey.NewService(apiKeyRepository, apiKeyTransactor, apikey.Config{})
+	if err != nil {
+		return fmt.Errorf("create api key service: %w", err)
+	}
+	apiKeyHandler, err := web.NewAPIKeyHandler(apiKeyService)
+	if err != nil {
+		return fmt.Errorf("create api key handler: %w", err)
+	}
+
 	auditRepository := auditpostgres.NewRepository(pool)
-	auditLabels, err := audit.NewLabelResolver(users)
+	auditLabels, err := audit.NewLabelResolver(users, apiKeyRepository)
 	if err != nil {
 		return fmt.Errorf("create audit label resolver: %w", err)
 	}
@@ -205,6 +218,9 @@ func run() error {
 	}
 	if err := customerHandler.RegisterRoutes(officeAPI, sessionMiddleware, csrfMiddleware); err != nil {
 		return fmt.Errorf("register customer routes: %w", err)
+	}
+	if err := apiKeyHandler.RegisterRoutes(officeAPI, sessionMiddleware, csrfMiddleware); err != nil {
+		return fmt.Errorf("register api key routes: %w", err)
 	}
 	if err := auditHandler.RegisterRoutes(officeAPI, sessionMiddleware); err != nil {
 		return fmt.Errorf("register audit routes: %w", err)

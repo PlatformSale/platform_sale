@@ -53,7 +53,7 @@ function OfficeLayoutShell() {
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
   const selectedMenuKey =
-    ['/customers', '/audit', '/settings/business-lines'].find((key) =>
+    ['/customers', '/audit', '/settings/business-lines', '/settings/api-keys'].find((key) =>
       location.pathname.startsWith(key),
     ) ?? '';
 
@@ -103,7 +103,10 @@ function OfficeLayoutShell() {
               {
                 key: 'settings',
                 label: 'Settings',
-                children: [{ key: '/settings/business-lines', label: 'Business Lines' }],
+                children: [
+                  { key: '/settings/business-lines', label: 'Business Lines' },
+                  { key: '/settings/api-keys', label: 'API Keys' },
+                ],
               },
             ]}
             onClick={({ key }) => navigate(key)}

@@ -14,6 +14,7 @@ const (
 	EntityTypeBusinessLine = "business_line"
 	EntityTypeCustomer     = "customer"
 	EntityTypeBankAccount  = "bank_account"
+	EntityTypeAPIKey       = "api_key"
 )
 
 const (
@@ -31,6 +32,8 @@ const (
 	ActionBankAccountCreated       = "bank_account.created"
 	ActionBankAccountUpdated       = "bank_account.updated"
 	ActionBankAccountClosed        = "bank_account.closed"
+	ActionAPIKeyCreated            = "api_key.created"
+	ActionAPIKeyRevoked            = "api_key.revoked"
 )
 
 type Changes json.RawMessage
