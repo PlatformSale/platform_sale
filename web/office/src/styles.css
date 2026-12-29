@@ -107,6 +107,15 @@ body {
   margin-bottom: 16px;
 }
 
+.form-actions {
+  margin-bottom: 0;
+}
+
+.form-actions .ant-form-item-control-input-content {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .section-card {
   margin-top: 24px;
 }
