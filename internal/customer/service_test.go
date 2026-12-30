@@ -12,6 +12,7 @@ import (
 
 	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/customer"
+	"github.com/PlatformSale/platform_sale/internal/platform/access"
 )
 
 type fakeRepository struct {
@@ -22,7 +23,7 @@ type fakeRepository struct {
 	byID                      *customer.Customer
 	byIDErr                   error
 	lastGetID                 uuid.UUID
-	lastGetCompanyID          uuid.UUID
+	lastGetScope              access.Scope
 	list                      []customer.Customer
 	listErr                   error
 	count                     int64
@@ -71,9 +72,9 @@ func (f *fakeRepository) Update(_ context.Context, c *customer.Customer, expecte
 	return &updated, nil
 }
 
-func (f *fakeRepository) GetByID(_ context.Context, id, companyID uuid.UUID) (*customer.Customer, error) {
+func (f *fakeRepository) GetByID(_ context.Context, id uuid.UUID, scope access.Scope) (*customer.Customer, error) {
 	f.lastGetID = id
-	f.lastGetCompanyID = companyID
+	f.lastGetScope = scope
 	if f.byIDErr != nil {
 		return nil, f.byIDErr
 	}
@@ -522,11 +523,12 @@ func TestServiceGetByID(t *testing.T) {
 	repository := &fakeRepository{byID: expected}
 	service := newTestService(newTestTransactor(repository), nil)
 
-	found, err := service.GetByID(context.Background(), id, companyID)
+	scope := access.Scope{CompanyID: companyID}
+	found, err := service.GetByID(context.Background(), id, scope)
 	require.NoError(t, err)
 	assert.Equal(t, expected, found)
 	assert.Equal(t, id, repository.lastGetID)
-	assert.Equal(t, companyID, repository.lastGetCompanyID)
+	assert.Equal(t, scope, repository.lastGetScope)
 }
 
 func TestServiceListByBusinessLine(t *testing.T) {

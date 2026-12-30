@@ -52,8 +52,9 @@ func TestAPIKeyMiddleware(t *testing.T) {
 
 		var got *apikey.Key
 		engine := gin.New()
-		engine.Use(web.TenantMiddleware(resolver))
-		engine.Use(web.NewAPIKeyMiddleware(authenticator).Require(requiredScope))
+		engine.Use(web.RequestIDMiddleware())
+		engine.Use(web.TenantMiddleware(resolver, testProblemWriter()))
+		engine.Use(web.NewAPIKeyMiddleware(authenticator, testProblemWriter()).Require(requiredScope))
 		engine.GET("/api/external/v1/test", func(c *gin.Context) {
 			got, _ = web.APIKeyFromContext(c)
 			c.Status(http.StatusOK)
@@ -84,6 +85,7 @@ func TestAPIKeyMiddleware(t *testing.T) {
 		rec, got := run(t, auth, apikey.ScopeCustomersRead, "Bearer ps_live_0123456789abcdef_secret")
 
 		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 		assert.Equal(t, "ps_live_0123456789abcdef_secret", auth.token)
 		assert.Equal(t, tenant.ID, auth.companyID)
 		require.NotNil(t, got)
@@ -116,9 +118,8 @@ func TestAPIKeyMiddleware(t *testing.T) {
 			auth := &fakeAPIKeyAuthenticator{key: activeKey}
 			rec, got := run(t, auth, "", header)
 
-			assert.Equal(t, http.StatusUnauthorized, rec.Code, header)
+			requireProblem(t, rec, http.StatusUnauthorized, "unauthorized", "/api/external/v1/test")
 			assert.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"), header)
-			assert.JSONEq(t, `{"error":"unauthorized"}`, rec.Body.String(), header)
 			assert.Nil(t, got, header)
 			assert.Equal(t, 0, auth.calls, header)
 		}
@@ -130,9 +131,8 @@ func TestAPIKeyMiddleware(t *testing.T) {
 		auth := &fakeAPIKeyAuthenticator{err: apikey.ErrInvalidToken}
 		rec, got := run(t, auth, "", "Bearer token")
 
-		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		requireProblem(t, rec, http.StatusUnauthorized, "unauthorized", "/api/external/v1/test")
 		assert.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"))
-		assert.JSONEq(t, `{"error":"unauthorized"}`, rec.Body.String())
 		assert.Nil(t, got)
 		assert.Equal(t, 1, auth.calls)
 	})
@@ -145,7 +145,7 @@ func TestAPIKeyMiddleware(t *testing.T) {
 		auth := &fakeAPIKeyAuthenticator{key: &otherKey}
 		rec, got := run(t, auth, "", "Bearer token")
 
-		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		requireProblem(t, rec, http.StatusUnauthorized, "unauthorized", "/api/external/v1/test")
 		assert.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"))
 		assert.Equal(t, tenant.ID, auth.companyID)
 		assert.Nil(t, got)
@@ -157,8 +157,8 @@ func TestAPIKeyMiddleware(t *testing.T) {
 		auth := &fakeAPIKeyAuthenticator{key: activeKey}
 		rec, got := run(t, auth, apikey.ScopeCustomersWrite, "Bearer token")
 
-		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.JSONEq(t, `{"error":"insufficient_scope"}`, rec.Body.String())
+		requireProblem(t, rec, http.StatusForbidden, "insufficient_scope", "/api/external/v1/test")
+		assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
 		assert.Nil(t, got)
 	})
 
@@ -168,8 +168,8 @@ func TestAPIKeyMiddleware(t *testing.T) {
 		auth := &fakeAPIKeyAuthenticator{err: errors.New("db down")}
 		rec, got := run(t, auth, "", "Bearer token")
 
-		assert.Equal(t, http.StatusInternalServerError, rec.Code)
-		assert.JSONEq(t, `{"error":"internal_error"}`, rec.Body.String())
+		requireProblem(t, rec, http.StatusInternalServerError, "internal_error", "/api/external/v1/test")
+		assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
 		assert.Nil(t, got)
 	})
 
@@ -178,21 +178,23 @@ func TestAPIKeyMiddleware(t *testing.T) {
 
 		rec, _ := run(t, nil, "", "Bearer token")
 
-		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		requireProblem(t, rec, http.StatusInternalServerError, "internal_error", "/api/external/v1/test")
 	})
 
 	t.Run("missing tenant", func(t *testing.T) {
 		t.Parallel()
 
 		engine := gin.New()
-		engine.Use(web.NewAPIKeyMiddleware(&fakeAPIKeyAuthenticator{key: activeKey}).Require(""))
-		engine.GET("/protected", func(c *gin.Context) { c.Status(http.StatusOK) })
+		engine.Use(web.RequestIDMiddleware())
+		engine.Use(web.NewAPIKeyMiddleware(&fakeAPIKeyAuthenticator{key: activeKey}, testProblemWriter()).Require(""))
+		engine.GET("/api/external/v1/protected", func(c *gin.Context) { c.Status(http.StatusOK) })
 
-		req := httptest.NewRequest(http.MethodGet, "http://example.com/protected", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/api/external/v1/protected", nil)
 		req.Header.Set("Authorization", "Bearer token")
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, req)
 
-		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		requireProblem(t, rec, http.StatusInternalServerError, "internal_error", "/api/external/v1/protected")
+		assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
 	})
 }

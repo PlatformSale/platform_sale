@@ -15,6 +15,7 @@ import (
 
 	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/customer"
+	"github.com/PlatformSale/platform_sale/internal/platform/access"
 )
 
 const (
@@ -28,7 +29,7 @@ type CustomerService interface {
 	CreateIndividual(ctx context.Context, actor audit.Actor, input customer.CreateIndividualInput) (*customer.Customer, error)
 	UpdateCompany(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, input customer.UpdateCompanyInput) (*customer.Customer, error)
 	UpdateIndividual(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, input customer.UpdateIndividualInput) (*customer.Customer, error)
-	GetByID(ctx context.Context, id, companyID uuid.UUID) (*customer.Customer, error)
+	GetByID(ctx context.Context, id uuid.UUID, scope access.Scope) (*customer.Customer, error)
 	ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]customer.Customer, error)
 	CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error)
 	TransitionState(ctx context.Context, actor audit.Actor, id, companyID uuid.UUID, next customer.State) (*customer.Customer, error)
@@ -424,7 +425,7 @@ func (h *CustomerHandler) update(c *gin.Context) {
 		updated, err = h.service.UpdateIndividual(c.Request.Context(), actor, id, tenant.ID, buildUpdateIndividualInput(req, birthDate, expectedUpdatedAt))
 	default:
 		var found *customer.Customer
-		found, err = h.service.GetByID(c.Request.Context(), id, tenant.ID)
+		found, err = h.service.GetByID(c.Request.Context(), id, access.Scope{CompanyID: tenant.ID})
 		if err == nil {
 			switch found.Kind {
 			case customer.KindCompany:
@@ -508,7 +509,7 @@ func (h *CustomerHandler) get(c *gin.Context) {
 		return
 	}
 
-	found, err := h.service.GetByID(c.Request.Context(), id, tenant.ID)
+	found, err := h.service.GetByID(c.Request.Context(), id, access.Scope{CompanyID: tenant.ID})
 	if err != nil {
 		writeCustomerError(c, err)
 		return

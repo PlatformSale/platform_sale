@@ -1,0 +1,262 @@
+openapi: 3.0.3
+info:
+  title: PlatformSale External API
+  version: 1.0.0
+  description: Tenant-scoped external API authenticated with API keys.
+servers:
+  - url: https://{tenant}.{domain}/api/external/v1
+    variables:
+      tenant:
+        default: acme
+        description: Tenant subdomain.
+      domain:
+        default: platform.example
+        description: Platform domain.
+security:
+  - bearerAuth: []
+paths:
+  /customers/{id}:
+    get:
+      operationId: getCustomer
+      summary: Get customer
+      description: Returns a single customer by id. Archived customers are included.
+      tags:
+        - Customers
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Customer identifier.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Customer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+        "400":
+          description: Invalid request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "401":
+          description: Missing or invalid API key
+          headers:
+            WWW-Authenticate:
+              description: Bearer challenge.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Insufficient scope
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "500":
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API key
+  schemas:
+    Customer:
+      oneOf:
+        - $ref: "#/components/schemas/CompanyCustomer"
+        - $ref: "#/components/schemas/IndividualCustomer"
+      discriminator:
+        propertyName: kind
+        mapping:
+          company: "#/components/schemas/CompanyCustomer"
+          individual: "#/components/schemas/IndividualCustomer"
+    CompanyCustomer:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - business_line_id
+        - kind
+        - name
+        - email
+        - tax_id
+        - state
+        - created_at
+        - updated_at
+        - company
+      properties:
+        id:
+          type: string
+          format: uuid
+        business_line_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - company
+        name:
+          type: string
+        email:
+          type: string
+        tax_id:
+          type: string
+        state:
+          type: string
+          enum:
+            - active
+            - archived
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        company:
+          $ref: "#/components/schemas/CompanyDetails"
+    IndividualCustomer:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - business_line_id
+        - kind
+        - name
+        - email
+        - tax_id
+        - state
+        - created_at
+        - updated_at
+        - individual
+      properties:
+        id:
+          type: string
+          format: uuid
+        business_line_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - individual
+        name:
+          type: string
+        email:
+          type: string
+        tax_id:
+          type: string
+        state:
+          type: string
+          enum:
+            - active
+            - archived
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        individual:
+          $ref: "#/components/schemas/IndividualDetails"
+    CompanyDetails:
+      type: object
+      additionalProperties: false
+      required:
+        - legal_name
+        - legal_name_short
+        - registration_number
+        - country_code
+      properties:
+        legal_name:
+          type: string
+        legal_name_short:
+          type: string
+        registration_number:
+          type: string
+        country_code:
+          type: string
+    IndividualDetails:
+      type: object
+      additionalProperties: false
+      required:
+        - first_name
+        - last_name
+        - middle_name
+        - birth_date
+      properties:
+        first_name:
+          type: string
+        last_name:
+          type: string
+        middle_name:
+          type: string
+        birth_date:
+          type: string
+          format: date
+          nullable: true
+    ProblemDetails:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - detail
+        - instance
+        - code
+        - request_id
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+        request_id:
+          type: string
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ErrorItem"
+    ErrorItem:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - detail
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+        pointer:
+          type: string
+        parameter:
+          type: string
+        header:
+          type: string

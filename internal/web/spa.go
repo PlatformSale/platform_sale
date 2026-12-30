@@ -75,10 +75,16 @@ func (h *SPAHandler) RegisterRoutes(engine *gin.Engine) error {
 }
 
 // RegisterAPINotFound makes unmatched /api routes respond with JSON 404 instead
-// of falling through to any HTML handler.
-func RegisterAPINotFound(engine *gin.Engine) {
+// of falling through to any HTML handler. External API paths use RFC 9457
+// problems.
+func RegisterAPINotFound(engine *gin.Engine, problems *ProblemWriter) {
 	engine.NoRoute(func(c *gin.Context) {
-		if c.Request.URL.Path == "/api" || strings.HasPrefix(c.Request.URL.Path, "/api/") {
+		path := c.Request.URL.Path
+		if isExternalAPIPath(path) {
+			problems.Abort(c, http.StatusNotFound, "not_found")
+			return
+		}
+		if path == "/api" || strings.HasPrefix(path, "/api/") {
 			abortJSON(c, http.StatusNotFound, "not_found")
 			return
 		}

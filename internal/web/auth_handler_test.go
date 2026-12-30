@@ -125,7 +125,7 @@ func newAuthTestEnv(t *testing.T) *authTestEnv {
 
 	engine := gin.New()
 	api := engine.Group("/api")
-	api.Use(web.TenantMiddleware(&fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}))
+	api.Use(web.TenantMiddleware(&fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}, testProblemWriter()))
 	require.NoError(t, handler.RegisterRoutes(api, web.NewSessionMiddleware(env.authenticator, true)))
 	env.engine = engine
 

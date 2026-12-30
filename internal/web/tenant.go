@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -20,33 +19,42 @@ type TenantResolver interface {
 	GetByDomain(ctx context.Context, domain string) (*company.Company, error)
 }
 
-func TenantMiddleware(companies TenantResolver) gin.HandlerFunc {
+func TenantMiddleware(companies TenantResolver, problems *ProblemWriter) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		abort := func(status int, code string) {
+			if isExternalAPIPath(c.Request.URL.Path) {
+				problems.Abort(c, status, code)
+				return
+			}
+			abortJSON(c, status, code)
+		}
+		logger := LoggerFromContext(c)
+
 		if companies == nil {
-			slog.Error("resolve tenant", "error", "company resolver is not configured")
-			abortJSON(c, http.StatusInternalServerError, "internal_error")
+			logger.Error("resolve tenant", "error", "company resolver is not configured")
+			abort(http.StatusInternalServerError, "internal_error")
 			return
 		}
 
 		domain, ok := requestDomain(c.Request.Host)
 		if !ok {
-			abortJSON(c, http.StatusNotFound, "not_found")
+			abort(http.StatusNotFound, "not_found")
 			return
 		}
 
 		tenant, err := companies.GetByDomain(c.Request.Context(), domain)
 		if err != nil {
 			if errors.Is(err, company.ErrNotFound) {
-				abortJSON(c, http.StatusNotFound, "not_found")
+				abort(http.StatusNotFound, "not_found")
 				return
 			}
 
-			slog.Error("resolve tenant", "domain", domain, "error", err)
-			abortJSON(c, http.StatusInternalServerError, "internal_error")
+			logger.Error("resolve tenant", "domain", domain, "error", err)
+			abort(http.StatusInternalServerError, "internal_error")
 			return
 		}
 		if tenant.State != company.StateActive {
-			abortJSON(c, http.StatusNotFound, "not_found")
+			abort(http.StatusNotFound, "not_found")
 			return
 		}
 

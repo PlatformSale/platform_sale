@@ -17,6 +17,7 @@ import (
 	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/customer"
+	"github.com/PlatformSale/platform_sale/internal/platform/access"
 	"github.com/PlatformSale/platform_sale/internal/platform/csrf"
 	"github.com/PlatformSale/platform_sale/internal/session"
 	"github.com/PlatformSale/platform_sale/internal/web"
@@ -53,7 +54,7 @@ func newCustomerTestEnv(t *testing.T) *customerTestEnv {
 
 	engine := gin.New()
 	api := engine.Group("/api/office")
-	api.Use(web.TenantMiddleware(&fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}))
+	api.Use(web.TenantMiddleware(&fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}, testProblemWriter()))
 	require.NoError(t, handler.RegisterRoutes(
 		api,
 		web.NewSessionMiddleware(env.authenticator, true),
@@ -118,11 +119,11 @@ type fakeCustomerService struct {
 	updateIndividualErr   error
 	updateIndividualInput customer.UpdateIndividualInput
 
-	getByIDCalls     int
-	getByIDID        uuid.UUID
-	getByIDCompanyID uuid.UUID
-	getByIDRes       *customer.Customer
-	getByIDErr       error
+	getByIDCalls int
+	getByIDID    uuid.UUID
+	getByIDScope access.Scope
+	getByIDRes   *customer.Customer
+	getByIDErr   error
 
 	listCalls          int
 	listCompanyID      uuid.UUID
@@ -224,10 +225,10 @@ func (s *fakeCustomerService) UpdateIndividual(_ context.Context, actor audit.Ac
 	return s.updateIndividualRes, nil
 }
 
-func (s *fakeCustomerService) GetByID(_ context.Context, id, companyID uuid.UUID) (*customer.Customer, error) {
+func (s *fakeCustomerService) GetByID(_ context.Context, id uuid.UUID, scope access.Scope) (*customer.Customer, error) {
 	s.getByIDCalls++
 	s.getByIDID = id
-	s.getByIDCompanyID = companyID
+	s.getByIDScope = scope
 	if s.getByIDErr != nil {
 		return nil, s.getByIDErr
 	}
@@ -749,7 +750,7 @@ func TestCustomerHandlerGet(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, found.ID, env.service.getByIDID)
-		assert.Equal(t, env.tenant.ID, env.service.getByIDCompanyID)
+		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID}, env.service.getByIDScope)
 		assert.JSONEq(t, `{"customer":{
 			"id":"`+found.ID.String()+`",
 			"business_line_id":"`+found.BusinessLineID.String()+`",

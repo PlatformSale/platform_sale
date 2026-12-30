@@ -209,6 +209,36 @@ func (q *Queries) GetCustomerByID(ctx context.Context, arg GetCustomerByIDParams
 	return i, err
 }
 
+const getCustomerByIDForBusinessLine = `-- name: GetCustomerByIDForBusinessLine :one
+SELECT id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at
+FROM customers
+WHERE id = $1 AND company_id = $2 AND business_line_id = $3
+`
+
+type GetCustomerByIDForBusinessLineParams struct {
+	ID             uuid.UUID
+	CompanyID      uuid.UUID
+	BusinessLineID uuid.UUID
+}
+
+func (q *Queries) GetCustomerByIDForBusinessLine(ctx context.Context, arg GetCustomerByIDForBusinessLineParams) (Customer, error) {
+	row := q.db.QueryRow(ctx, getCustomerByIDForBusinessLine, arg.ID, arg.CompanyID, arg.BusinessLineID)
+	var i Customer
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.BusinessLineID,
+		&i.Kind,
+		&i.Name,
+		&i.Email,
+		&i.TaxID,
+		&i.State,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getIndividualDetailsByID = `-- name: GetIndividualDetailsByID :one
 SELECT id, first_name, last_name, middle_name, birth_date
 FROM customer_individual_details
