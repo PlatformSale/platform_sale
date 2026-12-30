@@ -18,6 +18,11 @@ SELECT id, company_id, business_line_id, kind, name, email, tax_id, state, creat
 FROM customers
 WHERE id = $1 AND company_id = $2;
 
+-- name: GetCustomerByIDForBusinessLine :one
+SELECT id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at
+FROM customers
+WHERE id = $1 AND company_id = $2 AND business_line_id = $3;
+
 -- name: GetCompanyDetailsByID :one
 SELECT id, legal_name, legal_name_short, registration_number, country_code
 FROM customer_company_details

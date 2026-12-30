@@ -51,6 +51,8 @@ jobs:
         env:
           REQUIRE_OFFICE_ASSETS: "1"
         run: go test -race -count=1 ./...
+      - name: Lint OpenAPI specification
+        run: npx --yes @redocly/cli@2.99.0 lint --config .redocly.yaml api/openapi/v1/openapi.yaml
 
   integration:
     name: Integration (PostgreSQL)
@@ -84,7 +86,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Run integration tests
-        run: go test -race -count=1 ./internal/company/postgres/... ./internal/user/postgres/...
+        run: go test -race -count=1 ./internal/.../postgres/...
 
   web:
     name: Web

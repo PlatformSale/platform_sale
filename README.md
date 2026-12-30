@@ -42,7 +42,7 @@ Run from the Dev Container:
 Frontend (from `web/office`, Node.js 24):
 
 - Install dependencies: `npm ci`
-- Start the Vite dev server: `npm run dev` (listens on `http://acme.localhost:80`; proxies `/api` to `http://localhost:8080`)
+- Start the Vite dev server: `npm run dev` (listens on `http://acme.localhost:80`; proxies `/api` and `/openapi` to `http://localhost:8080`)
 - Run frontend tests: `npm test`
 - Typecheck: `npm run typecheck`
 - Build assets into `internal/web/dist/office` for embedding into the Go binary: `npm run build`
@@ -74,7 +74,31 @@ Authenticated office APIs are namespaced under `/api/office`: `/api/office/busin
 
 API keys are managed through `/api/office/api-keys` and in the office SPA under `Settings → API Keys` (`/office/settings/api-keys`). `GET /api/office/api-keys` returns the company's keys (metadata only, never the secret or hash) and `available_scopes`; `POST /api/office/api-keys` accepts `{"name": "...", "scopes": ["customers:read"], "expires_at": "...", "business_line_id": "..."}` (expiry and business line optional) and returns `201` with the key metadata and a one-time `secret`; `POST /api/office/api-keys/:id/revoke` soft-revokes a key idempotently. A `null`/omitted `business_line_id` leaves the key company-wide, while a provided value must reference a business line of the same company and is immutable afterwards. Key names are trimmed and limited to 100 characters; scopes are normalized (trimmed, deduplicated, sorted) against the starter registry `customers:read` and `customers:write`; an `expires_at` must be in the future. Keys are opaque tokens formatted as `ps_live_<key_id>_<secret>` (16 lowercase hex characters for `key_id`, 32 random bytes base64url for `secret`). Only `SHA-256(full token)` is stored in the database, and the full token is shown once in the create response. `ps_test_*` is reserved for a future sandbox. Both key creation and revocation are recorded in the audit log as `api_key.created` and `api_key.revoked`, and audit entries with an `api_key` actor resolve their label to the key name.
 
-The tenant subdomain reserves `/api/external/v1` for the external API; no external business endpoints are registered yet. Future external requests authenticate with `Authorization: Bearer ps_live_<key_id>_<secret>` on the tenant host (the company is resolved from the tenant subdomain, and the key must belong to that company), and required scopes are enforced from the key's scopes (`insufficient_scope` when missing). Revoked, expired, mismatched or cross-company keys are rejected with `401 unauthorized` and a `WWW-Authenticate: Bearer` header.
+### External API v1
+
+The external API lives under `/api/external/v1` on tenant hosts. The first endpoint is `GET /api/external/v1/customers/{id}`, which requires scope `customers:read` and returns the direct customer object (no wrapper; same fields as office customer detail, including archived customers). External requests authenticate with `Authorization: Bearer ps_live_<key_id>_<secret>`; the company is resolved from the tenant subdomain and the key must belong to that company. Revoked, expired, mismatched or cross-company keys are rejected with `401 unauthorized` and a `WWW-Authenticate: Bearer` header; missing scopes return `403 insufficient_scope`.
+
+Data access is scoped by a shared `access.Scope` with the tenant company id and the API key's optional business line. A company-wide key can read any customer of the tenant; a line-scoped key uses a database query constrained by `company_id` and `business_line_id`, and returns `404 not_found` for customers from another business line. Requests without a valid API key never reach the handler. All responses under `/api/external/` (successes and errors) include `Cache-Control: no-store`.
+
+Errors use RFC 9457 `application/problem+json` with required `type`, `title`, `status`, `detail`, `instance` (request path without query), `code`, and `request_id`, plus optional `errors[]` items (`code`, `detail`, optional `pointer`/`parameter`/`header`). Problem `type` is `<BASE_URL>/problems/<code>`; stable codes are `unauthorized`, `insufficient_scope`, `not_found`, `invalid_request`, and `internal_error`. A malformed customer id returns `400 invalid_request`, missing or invalid credentials `401`, missing scope `403`, an unknown or out-of-scope customer `404`, and unexpected failures `500 internal_error`. Path-aware tenant resolution, panic recovery, and unmatched routes also return `application/problem+json` for `/api/external` paths with the same `request_id`; office, join, and docs errors keep their existing formats.
+
+Request IDs come from the incoming `X-Request-ID` header only when it is non-empty, at most 128 characters, and matches `[A-Za-z0-9._-]`; otherwise the server generates a UUIDv7. The value is always returned in the `X-Request-ID` response header and in problem `request_id` fields, and a request-scoped `slog` logger carries `request_id`. Do not truncate or UUID-validate incoming ids: nginx ids are 32 hex characters. Configure nginx to overwrite the client header with its own id:
+
+```nginx
+proxy_set_header X-Request-ID $request_id;
+```
+
+### OpenAPI and API docs
+
+The canonical OpenAPI 3.0.3 contract is the single bundled file `api/openapi/v1/openapi.yaml` (embedded into the binary and validated with `kin-openapi` at startup; the derived JSON is cached in memory). The same docs and spec routes are served on both the tenant host (interactive Swagger UI) and the platform host (read-only, `supportedSubmitMethods: []`):
+
+- `GET /openapi` redirects to `/openapi/docs`
+- `GET /openapi/docs` serves the Swagger UI page (tenant hosts require an active tenant; no session, CSRF, API key, or CORS is involved)
+- `GET /openapi/docs/assets/*` serves the vendored UI files and `docs.js`
+- `GET /openapi/v1/openapi.yaml` returns the canonical YAML
+- `GET /openapi/v1/openapi.json` returns the derived JSON
+
+On tenant hosts the docs page rewrites `servers` to the current origin plus `/api/external/v1` so Try it out targets the current tenant, and shows a warning that Try it out uses real `ps_live_*` keys (use a dedicated `customers:read` key with a short expiry; `ps_test_*` sandbox keys are not implemented yet). On the platform host the `servers` template (`https://{tenant}.{domain}/api/external/v1`, defaults `acme`/`platform.example`) is shown as-is. Swagger UI is served from the pinned `swagger-ui-dist` 5.36.0 assets vendored in `internal/web/openapiassets/` (including `LICENSE`/`NOTICE`); no CDN or external requests are used, and `persistAuthorization: false` with `validatorUrl: null` disables authorization persistence and external schema validation. The HTML page sets a strict Content-Security-Policy (inline script is not used; configuration is passed via `data-*` attributes to `docs.js`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-cache`. Spec responses use `Cache-Control: public, max-age=300` and are validated/embedded without ETag or 304 handling. In development the Vite server proxies `/openapi` to the Go server, so docs work under `http://acme.localhost/openapi/docs`. Lint the contract with `npx --yes @redocly/cli@2.99.0 lint --config .redocly.yaml api/openapi/v1/openapi.yaml`.
 
 ## License
 

@@ -18,6 +18,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/PlatformSale/platform_sale/api/openapi"
 	"github.com/PlatformSale/platform_sale/internal/apikey"
 	apikeypostgres "github.com/PlatformSale/platform_sale/internal/apikey/postgres"
 	"github.com/PlatformSale/platform_sale/internal/audit"
@@ -127,11 +128,22 @@ func run() error {
 		return fmt.Errorf("create web handler: %w", err)
 	}
 
+	problemWriter := web.NewProblemWriter(cfg.Server.PublicBaseURL())
+	docsHandler, err := web.NewOpenAPIDocsHandler(openapi.V1SpecYAML())
+	if err != nil {
+		return fmt.Errorf("create openapi docs handler: %w", err)
+	}
+
 	mainEngine := gin.New()
-	mainEngine.Use(gin.Recovery())
+	mainEngine.Use(web.RequestIDMiddleware())
+	mainEngine.Use(web.RecoveryMiddleware(problemWriter))
+	if err := docsHandler.RegisterRoutes(mainEngine, false); err != nil {
+		return fmt.Errorf("register platform openapi docs routes: %w", err)
+	}
 	if err := webHandler.RegisterRoutes(mainEngine); err != nil {
 		return err
 	}
+	web.RegisterAPINotFound(mainEngine, problemWriter)
 
 	companies := companypostgres.NewRepository(pool)
 	users := userpostgres.NewRepository(pool)
@@ -180,6 +192,10 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create api key handler: %w", err)
 	}
+	externalCustomerHandler, err := web.NewExternalCustomerHandler(customerService, problemWriter)
+	if err != nil {
+		return fmt.Errorf("create external customer handler: %w", err)
+	}
 
 	auditRepository := auditpostgres.NewRepository(pool)
 	auditLabels, err := audit.NewLabelResolver(users, apiKeyRepository)
@@ -196,8 +212,9 @@ func run() error {
 	}
 
 	tenantEngine := gin.New()
-	tenantEngine.Use(gin.Recovery())
-	tenantEngine.Use(web.TenantMiddleware(companies))
+	tenantEngine.Use(web.RequestIDMiddleware())
+	tenantEngine.Use(web.RecoveryMiddleware(problemWriter))
+	tenantEngine.Use(web.TenantMiddleware(companies, problemWriter))
 
 	officeSPA, err := web.NewSPAHandler(web.OfficeAssets(), "/office")
 	if err != nil {
@@ -206,7 +223,10 @@ func run() error {
 	if err := officeSPA.RegisterRoutes(tenantEngine); err != nil {
 		return err
 	}
-	web.RegisterAPINotFound(tenantEngine)
+	if err := docsHandler.RegisterRoutes(tenantEngine, true); err != nil {
+		return fmt.Errorf("register tenant openapi docs routes: %w", err)
+	}
+	web.RegisterAPINotFound(tenantEngine, problemWriter)
 
 	api := tenantEngine.Group("/api")
 	if err := authHandler.RegisterRoutes(api, sessionMiddleware); err != nil {
@@ -224,6 +244,13 @@ func run() error {
 	}
 	if err := auditHandler.RegisterRoutes(officeAPI, sessionMiddleware); err != nil {
 		return fmt.Errorf("register audit routes: %w", err)
+	}
+
+	apiKeyMiddleware := web.NewAPIKeyMiddleware(apiKeyService, problemWriter)
+	external := api.Group("/external")
+	v1 := external.Group("/v1", apiKeyMiddleware.Require(apikey.ScopeCustomersRead))
+	if err := externalCustomerHandler.RegisterRoutes(v1); err != nil {
+		return fmt.Errorf("register external customer routes: %w", err)
 	}
 
 	router, err := web.NewHostRouter(cfg.Server.PlatformDomain, mainEngine, tenantEngine)

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PlatformSale/platform_sale/internal/customer"
+	"github.com/PlatformSale/platform_sale/internal/platform/access"
 	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
 	platformpostgres "github.com/PlatformSale/platform_sale/internal/platform/postgres"
 )
@@ -164,8 +165,24 @@ func createDetails(ctx context.Context, q *Queries, customerID uuid.UUID, c *cus
 	return nil
 }
 
-func (r *Repository) GetByID(ctx context.Context, id, companyID uuid.UUID) (*customer.Customer, error) {
-	row, err := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: id, CompanyID: companyID})
+func (r *Repository) GetByID(ctx context.Context, id uuid.UUID, scope access.Scope) (*customer.Customer, error) {
+	if err := scope.Validate(); err != nil {
+		return nil, err
+	}
+
+	var (
+		row Customer
+		err error
+	)
+	if scope.BusinessLineID != nil {
+		row, err = r.queries.GetCustomerByIDForBusinessLine(ctx, GetCustomerByIDForBusinessLineParams{
+			ID:             id,
+			CompanyID:      scope.CompanyID,
+			BusinessLineID: *scope.BusinessLineID,
+		})
+	} else {
+		row, err = r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: id, CompanyID: scope.CompanyID})
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, customer.ErrNotFound

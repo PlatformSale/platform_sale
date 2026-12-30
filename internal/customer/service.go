@@ -8,13 +8,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/PlatformSale/platform_sale/internal/audit"
+	"github.com/PlatformSale/platform_sale/internal/platform/access"
 	"github.com/PlatformSale/platform_sale/internal/platform/pagination"
 )
 
 type Repository interface {
 	Create(ctx context.Context, c *Customer) (*Customer, error)
 	Update(ctx context.Context, c *Customer, expectedUpdatedAt *time.Time) (*Customer, error)
-	GetByID(ctx context.Context, id, companyID uuid.UUID) (*Customer, error)
+	GetByID(ctx context.Context, id uuid.UUID, scope access.Scope) (*Customer, error)
 	ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]Customer, error)
 	CountByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID) (int64, error)
 	UpdateState(ctx context.Context, id, companyID uuid.UUID, currentState, nextState State, updatedAt time.Time) (*Customer, error)
@@ -103,7 +104,7 @@ func (s *Service) UpdateCompany(ctx context.Context, actor audit.Actor, id, comp
 	var updated *Customer
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		current, err := repos.Customers.GetByID(ctx, id, companyID)
+		current, err := repos.Customers.GetByID(ctx, id, access.Scope{CompanyID: companyID})
 		if err != nil {
 			return err
 		}
@@ -140,7 +141,7 @@ func (s *Service) UpdateIndividual(ctx context.Context, actor audit.Actor, id, c
 	var updated *Customer
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		current, err := repos.Customers.GetByID(ctx, id, companyID)
+		current, err := repos.Customers.GetByID(ctx, id, access.Scope{CompanyID: companyID})
 		if err != nil {
 			return err
 		}
@@ -173,8 +174,8 @@ func (s *Service) UpdateIndividual(ctx context.Context, actor audit.Actor, id, c
 	return updated, nil
 }
 
-func (s *Service) GetByID(ctx context.Context, id, companyID uuid.UUID) (*Customer, error) {
-	return s.repository.GetByID(ctx, id, companyID)
+func (s *Service) GetByID(ctx context.Context, id uuid.UUID, scope access.Scope) (*Customer, error) {
+	return s.repository.GetByID(ctx, id, scope)
 }
 
 func (s *Service) ListByBusinessLine(ctx context.Context, companyID, businessLineID uuid.UUID, limit, offset int) ([]Customer, error) {
@@ -193,7 +194,7 @@ func (s *Service) TransitionState(ctx context.Context, actor audit.Actor, id, co
 	var updated *Customer
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		current, err := repos.Customers.GetByID(ctx, id, companyID)
+		current, err := repos.Customers.GetByID(ctx, id, access.Scope{CompanyID: companyID})
 		if err != nil {
 			return err
 		}
@@ -228,7 +229,7 @@ func (s *Service) CreateBankAccount(ctx context.Context, actor audit.Actor, comp
 	var created *BankAccount
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		if _, err := repos.Customers.GetByID(ctx, customerID, companyID); err != nil {
+		if _, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID}); err != nil {
 			return err
 		}
 
@@ -257,7 +258,7 @@ func (s *Service) CreateBankAccount(ctx context.Context, actor audit.Actor, comp
 }
 
 func (s *Service) GetBankAccountByID(ctx context.Context, companyID, id, customerID uuid.UUID) (*BankAccount, error) {
-	if _, err := s.repository.GetByID(ctx, customerID, companyID); err != nil {
+	if _, err := s.repository.GetByID(ctx, customerID, access.Scope{CompanyID: companyID}); err != nil {
 		return nil, err
 	}
 
@@ -265,7 +266,7 @@ func (s *Service) GetBankAccountByID(ctx context.Context, companyID, id, custome
 }
 
 func (s *Service) ListBankAccounts(ctx context.Context, companyID, customerID uuid.UUID) ([]BankAccount, error) {
-	if _, err := s.repository.GetByID(ctx, customerID, companyID); err != nil {
+	if _, err := s.repository.GetByID(ctx, customerID, access.Scope{CompanyID: companyID}); err != nil {
 		return nil, err
 	}
 
@@ -276,7 +277,7 @@ func (s *Service) UpdateBankAccount(ctx context.Context, actor audit.Actor, comp
 	var updated *BankAccount
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		if _, err := repos.Customers.GetByID(ctx, customerID, companyID); err != nil {
+		if _, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID}); err != nil {
 			return err
 		}
 
@@ -317,7 +318,7 @@ func (s *Service) CloseBankAccount(ctx context.Context, actor audit.Actor, compa
 	var closed *BankAccount
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		if _, err := repos.Customers.GetByID(ctx, customerID, companyID); err != nil {
+		if _, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID}); err != nil {
 			return err
 		}
 

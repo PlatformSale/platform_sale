@@ -1,0 +1,13 @@
+extends:
+  - recommended
+apis:
+  external-v1:
+    root: api/openapi/v1/openapi.yaml
+rules:
+  operation-operationId: error
+  operation-operationId-unique: error
+  operation-4xx-response: error
+  security-defined: error
+  no-path-trailing-slash: error
+  no-unused-components: error
+  info-license: off

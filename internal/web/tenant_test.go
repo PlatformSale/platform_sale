@@ -34,6 +34,10 @@ func (r *fakeTenantResolver) GetByDomain(_ context.Context, domain string) (*com
 	return c, nil
 }
 
+func testProblemWriter() *web.ProblemWriter {
+	return web.NewProblemWriter("https://platform.example")
+}
+
 func TestTenantMiddleware(t *testing.T) {
 	t.Parallel()
 
@@ -49,7 +53,7 @@ func TestTenantMiddleware(t *testing.T) {
 	}
 
 	engine := gin.New()
-	engine.Use(web.TenantMiddleware(resolver))
+	engine.Use(web.TenantMiddleware(resolver, testProblemWriter()))
 	engine.GET("/test", func(c *gin.Context) {
 		tenant, ok := web.TenantFromContext(c)
 		require.True(t, ok)
@@ -91,7 +95,7 @@ func TestTenantMiddleware(t *testing.T) {
 		t.Parallel()
 
 		engine := gin.New()
-		engine.Use(web.TenantMiddleware(&fakeTenantResolver{err: errors.New("db down")}))
+		engine.Use(web.TenantMiddleware(&fakeTenantResolver{err: errors.New("db down")}, testProblemWriter()))
 		engine.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 		req := httptest.NewRequest(http.MethodGet, "http://example.com/test", nil)
@@ -106,7 +110,7 @@ func TestTenantMiddleware(t *testing.T) {
 		t.Parallel()
 
 		engine := gin.New()
-		engine.Use(web.TenantMiddleware(nil))
+		engine.Use(web.TenantMiddleware(nil, testProblemWriter()))
 		engine.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 		rec := httptest.NewRecorder()

@@ -53,7 +53,7 @@ func TestSessionMiddleware(t *testing.T) {
 
 		var got *session.Session
 		engine := gin.New()
-		engine.Use(web.TenantMiddleware(resolver))
+		engine.Use(web.TenantMiddleware(resolver, testProblemWriter()))
 		engine.Use(web.NewSessionMiddleware(authenticator, secure).Require())
 		engine.GET("/protected", func(c *gin.Context) {
 			got, _ = web.SessionFromContext(c)

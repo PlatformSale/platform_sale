@@ -125,7 +125,7 @@ func newBusinessLineTestEnv(t *testing.T) *businessLineTestEnv {
 
 	engine := gin.New()
 	api := engine.Group("/api/office")
-	api.Use(web.TenantMiddleware(&fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}))
+	api.Use(web.TenantMiddleware(&fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}, testProblemWriter()))
 	require.NoError(t, handler.RegisterRoutes(
 		api,
 		web.NewSessionMiddleware(&fakeAuthenticator{current: current}, true),

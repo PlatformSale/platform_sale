@@ -67,7 +67,7 @@ func newSPATestEngine(t *testing.T, assets fs.FS) *gin.Engine {
 
 	engine := gin.New()
 	require.NoError(t, handler.RegisterRoutes(engine))
-	web.RegisterAPINotFound(engine)
+	web.RegisterAPINotFound(engine, testProblemWriter())
 
 	return engine
 }

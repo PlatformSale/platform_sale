@@ -18,6 +18,7 @@ import (
 	companypostgres "github.com/PlatformSale/platform_sale/internal/company/postgres"
 	"github.com/PlatformSale/platform_sale/internal/customer"
 	customerpostgres "github.com/PlatformSale/platform_sale/internal/customer/postgres"
+	"github.com/PlatformSale/platform_sale/internal/platform/access"
 	"github.com/PlatformSale/platform_sale/internal/platform/config"
 	platformpostgres "github.com/PlatformSale/platform_sale/internal/platform/postgres"
 )
@@ -194,7 +195,7 @@ func TestRepositoryCreateAndFetchCompanyCustomer(t *testing.T) {
 	assert.Equal(t, "Acme Ltd", created.Company.LegalName)
 	assert.Equal(t, "RU", created.Company.CountryCode)
 
-	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	found, err := repository.GetByID(ctx, created.ID, access.Scope{CompanyID: tn.company.ID})
 	require.NoError(t, err)
 	assert.Equal(t, created.ID, found.ID)
 	assert.Equal(t, customer.KindCompany, found.Kind)
@@ -224,7 +225,7 @@ func TestRepositoryCreateAndFetchIndividualCustomer(t *testing.T) {
 	created, err := repository.Create(ctx, c)
 	require.NoError(t, err)
 
-	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	found, err := repository.GetByID(ctx, created.ID, access.Scope{CompanyID: tn.company.ID})
 	require.NoError(t, err)
 	assert.Equal(t, customer.KindIndividual, found.Kind)
 	require.NotNil(t, found.Individual)
@@ -242,7 +243,7 @@ func TestRepositoryGetByIDScopedByCompany(t *testing.T) {
 
 	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
 
-	_, err := repository.GetByID(ctx, created.ID, uuid.New())
+	_, err := repository.GetByID(ctx, created.ID, access.Scope{CompanyID: uuid.New()})
 	require.ErrorIs(t, err, customer.ErrNotFound)
 }
 
@@ -417,7 +418,7 @@ func TestRepositoryUpdateCompany(t *testing.T) {
 	assert.Equal(t, "Acme Updated Ltd", saved.Company.LegalName)
 	assert.Equal(t, "RU", saved.Company.CountryCode)
 
-	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	found, err := repository.GetByID(ctx, created.ID, access.Scope{CompanyID: tn.company.ID})
 	require.NoError(t, err)
 	assert.Equal(t, "Acme Updated", found.Name)
 	require.NotNil(t, found.Company)
@@ -463,7 +464,7 @@ func TestRepositoryUpdateRollsBackBaseRowOnDetailError(t *testing.T) {
 	_, err := repository.Update(ctx, &broken, timePointer(created.UpdatedAt))
 	require.ErrorIs(t, err, customer.ErrInvalidKind)
 
-	found, err := repository.GetByID(ctx, created.ID, tn.company.ID)
+	found, err := repository.GetByID(ctx, created.ID, access.Scope{CompanyID: tn.company.ID})
 	require.NoError(t, err)
 	assert.Equal(t, created.Name, found.Name)
 	assert.True(t, created.UpdatedAt.Equal(found.UpdatedAt))

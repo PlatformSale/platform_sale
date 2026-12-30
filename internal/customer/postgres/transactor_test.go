@@ -16,6 +16,7 @@ import (
 	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/customer"
 	customerpostgres "github.com/PlatformSale/platform_sale/internal/customer/postgres"
+	"github.com/PlatformSale/platform_sale/internal/platform/access"
 	"github.com/PlatformSale/platform_sale/internal/platform/config"
 	platformpostgres "github.com/PlatformSale/platform_sale/internal/platform/postgres"
 )
@@ -78,7 +79,7 @@ func TestCustomerTransactorRollsBackCustomerAndAuditOnError(t *testing.T) {
 	require.NotNil(t, created)
 
 	repo := customerpostgres.NewRepository(pool)
-	_, err = repo.GetByID(ctx, created.ID, tn.company.ID)
+	_, err = repo.GetByID(ctx, created.ID, access.Scope{CompanyID: tn.company.ID})
 	require.ErrorIs(t, err, customer.ErrNotFound)
 	require.Equal(t, 0, countAuditEntries(t, ctx, pool, tn.company.ID))
 }

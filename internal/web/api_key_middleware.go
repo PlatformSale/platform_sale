@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -21,47 +20,55 @@ type APIKeyAuthenticator interface {
 
 type APIKeyMiddleware struct {
 	authenticator APIKeyAuthenticator
+	problems      *ProblemWriter
 }
 
-func NewAPIKeyMiddleware(authenticator APIKeyAuthenticator) *APIKeyMiddleware {
-	return &APIKeyMiddleware{authenticator: authenticator}
+func NewAPIKeyMiddleware(authenticator APIKeyAuthenticator, problems *ProblemWriter) *APIKeyMiddleware {
+	return &APIKeyMiddleware{authenticator: authenticator, problems: problems}
 }
 
 func (m *APIKeyMiddleware) Require(requiredScope string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		logger := LoggerFromContext(c)
+
 		if m.authenticator == nil {
-			slog.Error("authenticate api key", "error", "api key authenticator is not configured")
-			abortJSON(c, http.StatusInternalServerError, "internal_error")
+			logger.Error("authenticate api key", "error", "api key authenticator is not configured")
+			m.problems.Abort(c, http.StatusInternalServerError, "internal_error")
 			return
 		}
 
 		tenant, ok := TenantFromContext(c)
 		if !ok {
-			slog.Error("authenticate api key", "error", "tenant is missing from context")
-			abortJSON(c, http.StatusInternalServerError, "internal_error")
+			logger.Error("authenticate api key", "error", "tenant is missing from context")
+			m.problems.Abort(c, http.StatusInternalServerError, "internal_error")
 			return
 		}
 
 		token, ok := parseBearerToken(c.GetHeader("Authorization"))
 		if !ok {
-			abortAPIKeyUnauthorized(c)
+			m.abortUnauthorized(c)
 			return
 		}
 
 		key, err := m.authenticator.Authenticate(c.Request.Context(), tenant.ID, token)
 		if err != nil {
 			if errors.Is(err, apikey.ErrInvalidToken) {
-				abortAPIKeyUnauthorized(c)
+				m.abortUnauthorized(c)
 				return
 			}
 
-			slog.Error("authenticate api key", "error", err)
-			abortJSON(c, http.StatusInternalServerError, "internal_error")
+			logger.Error("authenticate api key", "error", err)
+			m.problems.Abort(c, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if key == nil {
+			logger.Error("authenticate api key", "error", "api key authenticator returned nil key")
+			m.problems.Abort(c, http.StatusInternalServerError, "internal_error")
 			return
 		}
 
 		if requiredScope != "" && !key.HasScope(requiredScope) {
-			abortJSON(c, http.StatusForbidden, "insufficient_scope")
+			m.problems.Abort(c, http.StatusForbidden, "insufficient_scope")
 			return
 		}
 
@@ -94,7 +101,7 @@ func parseBearerToken(header string) (string, bool) {
 	return token, true
 }
 
-func abortAPIKeyUnauthorized(c *gin.Context) {
+func (m *APIKeyMiddleware) abortUnauthorized(c *gin.Context) {
 	c.Header("WWW-Authenticate", "Bearer")
-	abortJSON(c, http.StatusUnauthorized, "unauthorized")
+	m.problems.Abort(c, http.StatusUnauthorized, "unauthorized")
 }
