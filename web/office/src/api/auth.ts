@@ -1,4 +1,4 @@
-import { ApiError, apiRequest } from './client';
+import { apiRequest } from './client';
 
 export interface User {
   id: string;
@@ -28,14 +28,5 @@ export async function getMe(): Promise<UserResponse> {
 }
 
 export async function logout(): Promise<void> {
-  try {
-    await apiRequest<void>('/api/auth/logout', { method: 'POST' });
-  } catch (error) {
-    if (!(error instanceof ApiError) || error.status !== 403) {
-      throw error;
-    }
-
-    await getMe();
-    await apiRequest<void>('/api/auth/logout', { method: 'POST' });
-  }
+  await apiRequest<void>('/api/auth/logout', { method: 'POST' });
 }
