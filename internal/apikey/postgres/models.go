@@ -23,4 +23,5 @@ type ApiKey struct {
 	ExpiresAt       pgtype.Timestamptz
 	RevokedAt       pgtype.Timestamptz
 	LastUsedAt      pgtype.Timestamptz
+	BusinessLineID  pgtype.UUID
 }

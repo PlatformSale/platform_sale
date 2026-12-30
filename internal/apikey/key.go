@@ -32,6 +32,7 @@ type Key struct {
 	ExpiresAt       *time.Time
 	RevokedAt       *time.Time
 	LastUsedAt      *time.Time
+	BusinessLineID  *uuid.UUID
 }
 
 func NormalizeName(raw string) (string, error) {

@@ -72,12 +72,14 @@ type apiKeyResponse struct {
 	ExpiresAt       *string  `json:"expires_at"`
 	RevokedAt       *string  `json:"revoked_at"`
 	LastUsedAt      *string  `json:"last_used_at"`
+	BusinessLineID  *string  `json:"business_line_id"`
 }
 
 type createAPIKeyRequest struct {
-	Name      string   `json:"name"`
-	Scopes    []string `json:"scopes"`
-	ExpiresAt *string  `json:"expires_at"`
+	Name           string   `json:"name"`
+	Scopes         []string `json:"scopes"`
+	ExpiresAt      *string  `json:"expires_at"`
+	BusinessLineID *string  `json:"business_line_id"`
 }
 
 func (h *APIKeyHandler) toResponse(key *apikey.Key) apiKeyResponse {
@@ -98,6 +100,7 @@ func (h *APIKeyHandler) toResponse(key *apikey.Key) apiKeyResponse {
 		ExpiresAt:       formatOptionalTimePtr(key.ExpiresAt),
 		RevokedAt:       formatOptionalTimePtr(key.RevokedAt),
 		LastUsedAt:      formatOptionalTimePtr(key.LastUsedAt),
+		BusinessLineID:  apikey.OptionalUUIDString(key.BusinessLineID),
 	}
 }
 
@@ -155,10 +158,24 @@ func (h *APIKeyHandler) create(c *gin.Context) {
 		}
 	}
 
+	var businessLineID *uuid.UUID
+	if req.BusinessLineID != nil {
+		raw := strings.TrimSpace(*req.BusinessLineID)
+		if raw != "" {
+			parsed, ok := parseRequiredUUID(raw)
+			if !ok {
+				abortJSON(c, http.StatusBadRequest, "invalid_request")
+				return
+			}
+			businessLineID = &parsed
+		}
+	}
+
 	created, err := h.service.Create(c.Request.Context(), actor, tenant.ID, apikey.CreateInput{
-		Name:      req.Name,
-		Scopes:    req.Scopes,
-		ExpiresAt: expiresAt,
+		Name:           req.Name,
+		Scopes:         req.Scopes,
+		ExpiresAt:      expiresAt,
+		BusinessLineID: businessLineID,
 	})
 	if err != nil {
 		writeAPIKeyError(c, err)
@@ -207,6 +224,8 @@ func writeAPIKeyError(c *gin.Context, err error) {
 		abortJSON(c, http.StatusUnprocessableEntity, "invalid_scopes")
 	case errors.Is(err, apikey.ErrInvalidExpiry):
 		abortJSON(c, http.StatusUnprocessableEntity, "invalid_expires_at")
+	case errors.Is(err, apikey.ErrInvalidBusinessLineID):
+		abortJSON(c, http.StatusUnprocessableEntity, "invalid_business_line_id")
 	default:
 		slog.Error("api key request failed", "error", err)
 		abortJSON(c, http.StatusInternalServerError, "internal_error")

@@ -14,9 +14,9 @@ import (
 )
 
 const createAPIKey = `-- name: CreateAPIKey :one
-INSERT INTO api_keys (company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at
+INSERT INTO api_keys (company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, business_line_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at, business_line_id
 `
 
 type CreateAPIKeyParams struct {
@@ -28,6 +28,7 @@ type CreateAPIKeyParams struct {
 	CreatedByUserID uuid.UUID
 	CreatedAt       time.Time
 	ExpiresAt       pgtype.Timestamptz
+	BusinessLineID  pgtype.UUID
 }
 
 func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (ApiKey, error) {
@@ -40,6 +41,7 @@ func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (Api
 		arg.CreatedByUserID,
 		arg.CreatedAt,
 		arg.ExpiresAt,
+		arg.BusinessLineID,
 	)
 	var i ApiKey
 	err := row.Scan(
@@ -54,12 +56,13 @@ func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (Api
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.LastUsedAt,
+		&i.BusinessLineID,
 	)
 	return i, err
 }
 
 const getAPIKeyByIDAndCompany = `-- name: GetAPIKeyByIDAndCompany :one
-SELECT id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at
+SELECT id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at, business_line_id
 FROM api_keys
 WHERE id = $1
   AND company_id = $2
@@ -85,12 +88,13 @@ func (q *Queries) GetAPIKeyByIDAndCompany(ctx context.Context, arg GetAPIKeyByID
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.LastUsedAt,
+		&i.BusinessLineID,
 	)
 	return i, err
 }
 
 const getAPIKeyByKeyIDAndCompany = `-- name: GetAPIKeyByKeyIDAndCompany :one
-SELECT id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at
+SELECT id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at, business_line_id
 FROM api_keys
 WHERE key_id = $1
   AND company_id = $2
@@ -116,6 +120,7 @@ func (q *Queries) GetAPIKeyByKeyIDAndCompany(ctx context.Context, arg GetAPIKeyB
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.LastUsedAt,
+		&i.BusinessLineID,
 	)
 	return i, err
 }
@@ -159,7 +164,7 @@ func (q *Queries) ListAPIKeyNamesByCompanyAndIDs(ctx context.Context, arg ListAP
 }
 
 const listAPIKeysByCompany = `-- name: ListAPIKeysByCompany :many
-SELECT id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at
+SELECT id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at, business_line_id
 FROM api_keys
 WHERE company_id = $1
 ORDER BY created_at DESC, id
@@ -186,6 +191,7 @@ func (q *Queries) ListAPIKeysByCompany(ctx context.Context, companyID uuid.UUID)
 			&i.ExpiresAt,
 			&i.RevokedAt,
 			&i.LastUsedAt,
+			&i.BusinessLineID,
 		); err != nil {
 			return nil, err
 		}
@@ -203,7 +209,7 @@ SET revoked_at = $1
 WHERE id = $2
   AND company_id = $3
   AND revoked_at IS NULL
-RETURNING id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at
+RETURNING id, company_id, name, key_id, secret_hash, scopes, created_by_user_id, created_at, expires_at, revoked_at, last_used_at, business_line_id
 `
 
 type RevokeAPIKeyParams struct {
@@ -227,6 +233,7 @@ func (q *Queries) RevokeAPIKey(ctx context.Context, arg RevokeAPIKeyParams) (Api
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.LastUsedAt,
+		&i.BusinessLineID,
 	)
 	return i, err
 }

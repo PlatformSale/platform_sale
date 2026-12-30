@@ -143,6 +143,10 @@ func cloneKey(k apikey.Key) apikey.Key {
 	clone := k
 	clone.SecretHash = append([]byte(nil), k.SecretHash...)
 	clone.Scopes = append([]string(nil), k.Scopes...)
+	if k.BusinessLineID != nil {
+		id := *k.BusinessLineID
+		clone.BusinessLineID = &id
+	}
 	if k.ExpiresAt != nil {
 		t := *k.ExpiresAt
 		clone.ExpiresAt = &t
@@ -235,13 +239,15 @@ func TestServiceCreate(t *testing.T) {
 	userID := uuid.New()
 	actor := audit.UserActor(userID)
 	expiresAt := serviceNow.Add(24 * time.Hour)
+	businessLineID := uuid.New()
 	repo := newFakeRepository()
 	service, recorder := newServiceForTest(repo)
 
 	result, err := service.Create(t.Context(), actor, companyID, apikey.CreateInput{
-		Name:      "  CI key  ",
-		Scopes:    []string{"customers:write", "customers:read", "customers:write"},
-		ExpiresAt: &expiresAt,
+		Name:           "  CI key  ",
+		Scopes:         []string{"customers:write", "customers:read", "customers:write"},
+		ExpiresAt:      &expiresAt,
+		BusinessLineID: &businessLineID,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -258,6 +264,8 @@ func TestServiceCreate(t *testing.T) {
 	assert.Equal(t, expiresAt, *created.ExpiresAt)
 	assert.Nil(t, created.RevokedAt)
 	assert.Nil(t, created.LastUsedAt)
+	require.NotNil(t, created.BusinessLineID)
+	assert.Equal(t, businessLineID, *created.BusinessLineID)
 
 	keyID, _, ok := apikey.ParseToken(result.Secret)
 	require.True(t, ok)
@@ -279,7 +287,7 @@ func TestServiceCreate(t *testing.T) {
 	assert.Equal(t, audit.ActionAPIKeyCreated, entry.Action)
 	assert.Equal(t, serviceNow, entry.CreatedAt)
 	assert.JSONEq(t,
-		`{"name":[null,"CI key"],"scopes":[null,["customers:read","customers:write"]],"expires_at":[null,"2026-12-27T10:00:00Z"]}`,
+		`{"name":[null,"CI key"],"scopes":[null,["customers:read","customers:write"]],"expires_at":[null,"2026-12-27T10:00:00Z"],"business_line_id":[null,"`+businessLineID.String()+`"]}`,
 		string(entry.Changes),
 	)
 	assert.NotContains(t, string(entry.Changes), result.Secret)
@@ -289,9 +297,10 @@ func TestServiceCreate(t *testing.T) {
 		Scopes: []string{"customers:read"},
 	})
 	require.NoError(t, err)
+	assert.Nil(t, withoutExpiry.Key.BusinessLineID)
 	require.Len(t, recorder.entries, 2)
 	assert.JSONEq(t,
-		`{"name":[null,"No expiry"],"scopes":[null,["customers:read"]],"expires_at":[null,null]}`,
+		`{"name":[null,"No expiry"],"scopes":[null,["customers:read"]],"expires_at":[null,null],"business_line_id":[null,null]}`,
 		string(recorder.entries[1].Changes),
 	)
 	assert.NotNil(t, withoutExpiry.Key)
