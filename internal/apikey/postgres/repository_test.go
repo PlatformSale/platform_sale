@@ -118,6 +118,51 @@ func newStoredKey(tn tenant, keyID string, now time.Time) *apikey.Key {
 	}
 }
 
+func TestRepositoryCreateWithBusinessLine(t *testing.T) {
+	pool := setupPool(t)
+	ctx := t.Context()
+	repo := apikeypostgres.NewRepository(pool)
+	tn := seedTenant(t, ctx, pool, "line")
+	other := seedTenant(t, ctx, pool, "other")
+	createdAt := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	now := createdAt
+
+	companies := companypostgres.NewRepository(pool)
+	ownLine, err := companies.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: tn.company.ID,
+		Name:      "Retail",
+		State:     company.BusinessLineStateActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+	otherLine, err := companies.CreateBusinessLine(ctx, company.BusinessLine{
+		CompanyID: other.company.ID,
+		Name:      "Wholesale",
+		State:     company.BusinessLineStateActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	ownKey := newStoredKey(tn, "0123456789abcdef", createdAt)
+	ownKey.BusinessLineID = &ownLine.ID
+	created, err := repo.Create(ctx, ownKey)
+	require.NoError(t, err)
+	require.NotNil(t, created.BusinessLineID)
+	assert.Equal(t, ownLine.ID, *created.BusinessLineID)
+
+	found, err := repo.GetByIDAndCompany(ctx, created.ID, tn.company.ID)
+	require.NoError(t, err)
+	require.NotNil(t, found.BusinessLineID)
+	assert.Equal(t, ownLine.ID, *found.BusinessLineID)
+
+	foreignKey := newStoredKey(tn, "fedcba9876543210", createdAt.Add(time.Hour))
+	foreignKey.BusinessLineID = &otherLine.ID
+	_, err = repo.Create(ctx, foreignKey)
+	require.ErrorIs(t, err, apikey.ErrInvalidBusinessLineID)
+}
+
 func TestRepositoryCreateGetListAndRevoke(t *testing.T) {
 	pool := setupPool(t)
 	ctx := t.Context()

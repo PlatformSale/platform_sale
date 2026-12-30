@@ -10,6 +10,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Select,
   Space,
   Spin,
   Table,
@@ -21,8 +22,9 @@ import {
 import { createAPIKey, listAPIKeys, revokeAPIKey, type APIKey } from '../api/apiKeys';
 import { ApiError } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
+import { useBusinessLine } from '../business/BusinessLineProvider';
 import { isUnauthorizedError } from '../lib/apiErrors';
-import { formatDateTime } from '../lib/format';
+import { displayText, formatDateTime } from '../lib/format';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -42,6 +44,7 @@ interface CreateAPIKeyValues {
   name: string;
   scopes: string[];
   expires_at?: string;
+  business_line_id?: string;
 }
 
 function parseExpiry(value: string | undefined): string | null | undefined {
@@ -61,6 +64,7 @@ function parseExpiry(value: string | undefined): string | null | undefined {
 export function ApiKeysPage() {
   const navigate = useNavigate();
   const { signOut } = useAuth();
+  const { lines: businessLines, activeLines } = useBusinessLine();
   const [createForm] = Form.useForm<CreateAPIKeyValues>();
   const [keys, setKeys] = useState<APIKey[]>([]);
   const [availableScopes, setAvailableScopes] = useState<string[]>([]);
@@ -72,6 +76,7 @@ export function ApiKeysPage() {
   const [nameError, setNameError] = useState<string | null>(null);
   const [scopesError, setScopesError] = useState<string | null>(null);
   const [expiresError, setExpiresError] = useState<string | null>(null);
+  const [businessLineError, setBusinessLineError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [createdSecret, setCreatedSecret] = useState<{ key: APIKey; secret: string } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -125,6 +130,7 @@ export function ApiKeysPage() {
     setNameError(null);
     setScopesError(null);
     setExpiresError(null);
+    setBusinessLineError(null);
     setFormError(null);
     setCreateOpen(true);
   };
@@ -140,6 +146,7 @@ export function ApiKeysPage() {
     setNameError(null);
     setScopesError(null);
     setExpiresError(null);
+    setBusinessLineError(null);
     setFormError(null);
 
     try {
@@ -147,6 +154,7 @@ export function ApiKeysPage() {
         name: values.name.trim(),
         scopes: values.scopes ?? [],
         expires_at: expiresAt,
+        business_line_id: values.business_line_id ? values.business_line_id : null,
       });
       setCreateOpen(false);
       setCopied(false);
@@ -167,6 +175,9 @@ export function ApiKeysPage() {
             return;
           case 'invalid_expires_at':
             setExpiresError('Expiry must be in the future.');
+            return;
+          case 'invalid_business_line_id':
+            setBusinessLineError('Select a valid business line.');
             return;
           default:
             setFormError(
@@ -253,6 +264,18 @@ export function ApiKeysPage() {
           ))}
         </Space>
       ),
+    },
+    {
+      title: 'Business line',
+      dataIndex: 'business_line_id',
+      key: 'business_line_id',
+      render: (businessLineId: string | null) => {
+        if (!businessLineId) {
+          return displayText(businessLineId);
+        }
+        const line = businessLines.find((item) => item.id === businessLineId);
+        return line ? line.name : businessLineId;
+      },
     },
     {
       title: 'State',
@@ -370,6 +393,7 @@ export function ApiKeysPage() {
         <Form<CreateAPIKeyValues>
           form={createForm}
           layout="vertical"
+          initialValues={{ business_line_id: '' }}
           onFinish={(values) => void handleCreate(values)}
         >
           {formError && <Alert type="error" showIcon title={formError} className="login-alert" />}
@@ -402,6 +426,20 @@ export function ApiKeysPage() {
             ]}
           >
             <Checkbox.Group options={availableScopes} />
+          </Form.Item>
+
+          <Form.Item
+            label="Business line"
+            name="business_line_id"
+            validateStatus={businessLineError ? 'error' : undefined}
+            help={businessLineError ?? undefined}
+          >
+            <Select
+              options={[
+                { value: '', label: 'All business lines' },
+                ...activeLines.map((line) => ({ value: line.id, label: line.name })),
+              ]}
+            />
           </Form.Item>
 
           <Form.Item

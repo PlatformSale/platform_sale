@@ -15,6 +15,7 @@ export interface APIKey {
   expires_at: string | null;
   revoked_at: string | null;
   last_used_at: string | null;
+  business_line_id: string | null;
 }
 
 export interface APIKeyListResponse {
@@ -35,6 +36,7 @@ export interface CreateAPIKeyPayload {
   name: string;
   scopes: string[];
   expires_at?: string | null;
+  business_line_id?: string | null;
 }
 
 export async function listAPIKeys(): Promise<APIKeyListResponse> {

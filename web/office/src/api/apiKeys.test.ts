@@ -21,6 +21,7 @@ const apiKey = {
   expires_at: null,
   revoked_at: null,
   last_used_at: null,
+  business_line_id: null,
 };
 
 describe('apiKeys API', () => {
@@ -42,7 +43,10 @@ describe('apiKeys API', () => {
   });
 
   it('creates an api key with a POST request', async () => {
-    const payload = { api_key: apiKey, secret: 'ps_live_0123456789abcdef_secret' };
+    const payload = {
+      api_key: { ...apiKey, business_line_id: 'bl-1' },
+      secret: 'ps_live_0123456789abcdef_secret',
+    };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(payload, 201));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -51,6 +55,7 @@ describe('apiKeys API', () => {
         name: 'CI key',
         scopes: ['customers:read'],
         expires_at: '2027-01-01T00:00:00Z',
+        business_line_id: 'bl-1',
       }),
     ).resolves.toEqual(payload);
 
@@ -61,6 +66,7 @@ describe('apiKeys API', () => {
       name: 'CI key',
       scopes: ['customers:read'],
       expires_at: '2027-01-01T00:00:00Z',
+      business_line_id: 'bl-1',
     });
   });
 

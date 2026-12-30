@@ -46,9 +46,10 @@ type Config struct {
 }
 
 type CreateInput struct {
-	Name      string
-	Scopes    []string
-	ExpiresAt *time.Time
+	Name           string
+	Scopes         []string
+	ExpiresAt      *time.Time
+	BusinessLineID *uuid.UUID
 }
 
 type CreateResult struct {
@@ -143,6 +144,7 @@ func (s *Service) Create(ctx context.Context, actor audit.Actor, companyID uuid.
 				CreatedByUserID: userID,
 				CreatedAt:       now,
 				ExpiresAt:       expiresAt,
+				BusinessLineID:  input.BusinessLineID,
 			})
 			if err == nil {
 				break
@@ -160,9 +162,10 @@ func (s *Service) Create(ctx context.Context, actor audit.Actor, companyID uuid.
 			actor,
 			audit.ActionAPIKeyCreated,
 			map[string][2]any{
-				"name":       [2]any{nil, created.Name},
-				"scopes":     [2]any{nil, created.Scopes},
-				"expires_at": [2]any{nil, formatTimePtr(created.ExpiresAt)},
+				"name":             [2]any{nil, created.Name},
+				"scopes":           [2]any{nil, created.Scopes},
+				"expires_at":       [2]any{nil, formatTimePtr(created.ExpiresAt)},
+				"business_line_id": [2]any{nil, OptionalUUIDString(created.BusinessLineID)},
 			},
 			created.CreatedAt,
 		)
@@ -341,5 +344,14 @@ func formatTimePtr(value *time.Time) *string {
 	}
 
 	formatted := value.UTC().Format(time.RFC3339Nano)
+	return &formatted
+}
+
+func OptionalUUIDString(value *uuid.UUID) *string {
+	if value == nil {
+		return nil
+	}
+
+	formatted := value.String()
 	return &formatted
 }

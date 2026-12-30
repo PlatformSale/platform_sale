@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,6 +50,7 @@ function makeKey(overrides: Partial<APIKey> = {}): APIKey {
     expires_at: null,
     revoked_at: null,
     last_used_at: null,
+    business_line_id: null,
     ...overrides,
   };
 }
@@ -127,6 +128,7 @@ describe('ApiKeysPage', () => {
         name: 'Billing key',
         scopes: ['customers:write'],
         expires_at: null,
+        business_line_id: null,
       }),
     );
 
@@ -136,6 +138,69 @@ describe('ApiKeysPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(mockedListAPIKeys).toHaveBeenCalledTimes(2));
+  });
+
+  it('creates a key scoped to an active business line and shows its name', async () => {
+    mockedListBusinessLines.mockResolvedValue({
+      business_lines: [
+        {
+          id: 'bl-1',
+          name: 'Retail',
+          state: 'active',
+          created_at: '2026-12-28T12:00:00Z',
+          updated_at: '2026-12-28T12:00:00Z',
+        },
+        {
+          id: 'bl-2',
+          name: 'Wholesale',
+          state: 'active',
+          created_at: '2026-12-28T12:00:00Z',
+          updated_at: '2026-12-28T12:00:00Z',
+        },
+        {
+          id: 'bl-3',
+          name: 'Archived line',
+          state: 'archived',
+          created_at: '2026-12-28T12:00:00Z',
+          updated_at: '2026-12-28T12:00:00Z',
+        },
+      ],
+    });
+    mockedListAPIKeys.mockResolvedValue({
+      api_keys: [makeKey({ business_line_id: 'bl-1' }), makeKey({ id: 'key-2', name: 'Company-wide key' })],
+      available_scopes: ['customers:read', 'customers:write'],
+    });
+    mockedCreateAPIKey.mockResolvedValue({
+      api_key: makeKey({ id: 'key-3', name: 'Retail key', business_line_id: 'bl-2' }),
+      secret: 'ps_live_0123456789abcdef_supersecret',
+    });
+    const user = userEvent.setup();
+    renderApp();
+
+    expect(await screen.findByRole('cell', { name: 'Retail' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Company-wide key' })).toBeInTheDocument();
+    const companyWideRow = screen.getByRole('row', { name: /Company-wide key/ });
+    const companyWideBusinessLineCell = within(companyWideRow).getAllByRole('cell')[3];
+    expect(companyWideBusinessLineCell).toHaveTextContent('—');
+
+    await user.click(screen.getByRole('button', { name: 'Create API key' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Name'), 'Retail key');
+    await user.click(within(dialog).getByRole('checkbox', { name: 'customers:read' }));
+    await user.click(within(dialog).getByRole('combobox', { name: 'Business line' }));
+    const wholesaleOption = await screen.findByTitle('Wholesale');
+    expect(screen.queryByTitle('Archived line')).not.toBeInTheDocument();
+    await user.click(wholesaleOption);
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+    await waitFor(() =>
+      expect(mockedCreateAPIKey).toHaveBeenCalledWith({
+        name: 'Retail key',
+        scopes: ['customers:read'],
+        expires_at: null,
+        business_line_id: 'bl-2',
+      }),
+    );
   });
 
   it('shows a field error when the name is invalid', async () => {

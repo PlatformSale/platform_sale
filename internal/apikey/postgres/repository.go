@@ -15,7 +15,10 @@ import (
 	"github.com/PlatformSale/platform_sale/internal/apikey"
 )
 
-const apiKeysKeyIDKey = "api_keys_key_id_key"
+const (
+	apiKeysKeyIDKey         = "api_keys_key_id_key"
+	apiKeysBusinessLineFKey = "api_keys_business_line_fkey"
+)
 
 type Repository struct {
 	queries *Queries
@@ -37,13 +40,19 @@ func (r *Repository) Create(ctx context.Context, k *apikey.Key) (*apikey.Key, er
 		CreatedByUserID: k.CreatedByUserID,
 		CreatedAt:       k.CreatedAt,
 		ExpiresAt:       timestamptzParam(k.ExpiresAt),
+		BusinessLineID:  uuidParam(k.BusinessLineID),
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) &&
-			pgErr.Code == pgerrcode.UniqueViolation &&
-			pgErr.ConstraintName == apiKeysKeyIDKey {
-			return nil, apikey.ErrKeyIDTaken
+		if errors.As(err, &pgErr) {
+			if pgErr.Code == pgerrcode.UniqueViolation &&
+				pgErr.ConstraintName == apiKeysKeyIDKey {
+				return nil, apikey.ErrKeyIDTaken
+			}
+			if pgErr.Code == pgerrcode.ForeignKeyViolation &&
+				pgErr.ConstraintName == apiKeysBusinessLineFKey {
+				return nil, apikey.ErrInvalidBusinessLineID
+			}
 		}
 
 		return nil, fmt.Errorf("create api key: %w", err)
@@ -164,6 +173,23 @@ func timestamptzPtr(value pgtype.Timestamptz) *time.Time {
 	return &t
 }
 
+func uuidParam(value *uuid.UUID) pgtype.UUID {
+	if value == nil {
+		return pgtype.UUID{}
+	}
+
+	return pgtype.UUID{Bytes: *value, Valid: true}
+}
+
+func uuidPtr(value pgtype.UUID) *uuid.UUID {
+	if !value.Valid {
+		return nil
+	}
+
+	result := uuid.UUID(value.Bytes)
+	return &result
+}
+
 func toDomain(row ApiKey) apikey.Key {
 	return apikey.Key{
 		ID:              row.ID,
@@ -177,5 +203,6 @@ func toDomain(row ApiKey) apikey.Key {
 		ExpiresAt:       timestamptzPtr(row.ExpiresAt),
 		RevokedAt:       timestamptzPtr(row.RevokedAt),
 		LastUsedAt:      timestamptzPtr(row.LastUsedAt),
+		BusinessLineID:  uuidPtr(row.BusinessLineID),
 	}
 }

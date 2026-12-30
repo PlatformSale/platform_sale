@@ -153,6 +153,7 @@ func TestAPIKeyHandlerList(t *testing.T) {
 
 		env := newAPIKeyTestEnv(t)
 		activeID := uuid.New()
+		businessLineID := uuid.New()
 		expiredAt := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 		revokedAt := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
 		env.service.listRes = []apikey.Key{
@@ -167,6 +168,7 @@ func TestAPIKeyHandlerList(t *testing.T) {
 				CreatedAt:       createdAt,
 				ExpiresAt:       &expiresAt,
 				LastUsedAt:      &lastUsedAt,
+				BusinessLineID:  &businessLineID,
 			},
 			{
 				ID:              uuid.New(),
@@ -208,7 +210,8 @@ func TestAPIKeyHandlerList(t *testing.T) {
 					"created_at": "2026-12-26T10:00:00Z",
 					"expires_at": "2099-12-26T10:00:00Z",
 					"revoked_at": null,
-					"last_used_at": "2026-12-27T10:00:00Z"
+					"last_used_at": "2026-12-27T10:00:00Z",
+					"business_line_id": "`+businessLineID.String()+`"
 				},
 				{
 					"id": "`+env.service.listRes[1].ID.String()+`",
@@ -221,7 +224,8 @@ func TestAPIKeyHandlerList(t *testing.T) {
 					"created_at": "2026-12-26T10:00:00Z",
 					"expires_at": "2020-01-01T00:00:00Z",
 					"revoked_at": null,
-					"last_used_at": null
+					"last_used_at": null,
+					"business_line_id": null
 				},
 				{
 					"id": "`+env.service.listRes[2].ID.String()+`",
@@ -234,7 +238,8 @@ func TestAPIKeyHandlerList(t *testing.T) {
 					"created_at": "2026-12-26T10:00:00Z",
 					"expires_at": null,
 					"revoked_at": "2026-12-27T00:00:00Z",
-					"last_used_at": null
+					"last_used_at": null,
+					"business_line_id": null
 				}
 			],
 			"available_scopes": ["customers:read", "customers:write"]
@@ -293,10 +298,12 @@ func TestAPIKeyHandlerCreate(t *testing.T) {
 		t.Parallel()
 
 		env := newAPIKeyTestEnv(t)
+		businessLineID := uuid.New()
 		key := *createdKey
 		key.CompanyID = env.tenant.ID
 		key.CreatedByUserID = env.current.UserID
 		key.ExpiresAt = &expiresAt
+		key.BusinessLineID = &businessLineID
 		env.service.createRes = &apikey.CreateResult{
 			Key:    &key,
 			Secret: "ps_live_0123456789abcdef_secret",
@@ -305,7 +312,7 @@ func TestAPIKeyHandlerCreate(t *testing.T) {
 		rec := env.do(
 			http.MethodPost,
 			"/api/office/api-keys",
-			`{"name":" CI key ","scopes":["customers:read"],"expires_at":"2099-12-26T10:00:00Z"}`,
+			`{"name":" CI key ","scopes":["customers:read"],"expires_at":"2099-12-26T10:00:00Z","business_line_id":"`+businessLineID.String()+`"}`,
 			true,
 			true,
 		)
@@ -318,6 +325,8 @@ func TestAPIKeyHandlerCreate(t *testing.T) {
 		assert.Equal(t, []string{"customers:read"}, env.service.createInput.Scopes)
 		require.NotNil(t, env.service.createInput.ExpiresAt)
 		assert.Equal(t, expiresAt, *env.service.createInput.ExpiresAt)
+		require.NotNil(t, env.service.createInput.BusinessLineID)
+		assert.Equal(t, businessLineID, *env.service.createInput.BusinessLineID)
 		assert.JSONEq(t, `{
 			"api_key": {
 				"id": "`+key.ID.String()+`",
@@ -330,10 +339,49 @@ func TestAPIKeyHandlerCreate(t *testing.T) {
 				"created_at": "2026-12-26T10:00:00Z",
 				"expires_at": "2099-12-26T10:00:00Z",
 				"revoked_at": null,
-				"last_used_at": null
+				"last_used_at": null,
+				"business_line_id": "`+businessLineID.String()+`"
 			},
 			"secret": "ps_live_0123456789abcdef_secret"
 		}`, rec.Body.String())
+	})
+
+	t.Run("creates a company-wide key without business line", func(t *testing.T) {
+		t.Parallel()
+
+		env := newAPIKeyTestEnv(t)
+		key := *createdKey
+		key.CompanyID = env.tenant.ID
+		key.CreatedByUserID = env.current.UserID
+		env.service.createRes = &apikey.CreateResult{Key: &key, Secret: "ps_live_0123456789abcdef_secret"}
+
+		for _, body := range []string{
+			`{"name":"CI key","scopes":["customers:read"],"business_line_id":null}`,
+			`{"name":"CI key","scopes":["customers:read"],"business_line_id":""}`,
+			`{"name":"CI key","scopes":["customers:read"]}`,
+		} {
+			rec := env.do(http.MethodPost, "/api/office/api-keys", body, true, true)
+
+			require.Equal(t, http.StatusCreated, rec.Code, body)
+			assert.Nil(t, env.service.createInput.BusinessLineID, body)
+			assert.JSONEq(t, `{
+				"api_key": {
+					"id": "`+key.ID.String()+`",
+					"name": "CI key",
+					"key_id": "0123456789abcdef",
+					"key_prefix": "ps_live_0123456789abcdef",
+					"scopes": ["customers:read"],
+					"state": "active",
+					"created_by_user_id": "`+env.current.UserID.String()+`",
+					"created_at": "2026-12-26T10:00:00Z",
+					"expires_at": null,
+					"revoked_at": null,
+					"last_used_at": null,
+					"business_line_id": null
+				},
+				"secret": "ps_live_0123456789abcdef_secret"
+			}`, rec.Body.String())
+		}
 	})
 
 	t.Run("accepts null or empty expiry", func(t *testing.T) {
@@ -374,6 +422,16 @@ func TestAPIKeyHandlerCreate(t *testing.T) {
 		)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
+
+		rec = env.do(
+			http.MethodPost,
+			"/api/office/api-keys",
+			`{"name":"CI key","scopes":["customers:read"],"business_line_id":"not-a-uuid"}`,
+			true,
+			true,
+		)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.JSONEq(t, `{"error":"invalid_request"}`, rec.Body.String())
 		assert.Equal(t, 0, env.service.createCalls)
 	})
 
@@ -400,6 +458,7 @@ func TestAPIKeyHandlerCreate(t *testing.T) {
 			{name: "invalid name", err: apikey.ErrInvalidName, status: http.StatusUnprocessableEntity, code: "invalid_name"},
 			{name: "invalid scopes", err: apikey.ErrInvalidScopes, status: http.StatusUnprocessableEntity, code: "invalid_scopes"},
 			{name: "invalid expiry", err: apikey.ErrInvalidExpiry, status: http.StatusUnprocessableEntity, code: "invalid_expires_at"},
+			{name: "invalid business line", err: apikey.ErrInvalidBusinessLineID, status: http.StatusUnprocessableEntity, code: "invalid_business_line_id"},
 			{name: "internal", err: errors.New("db down"), status: http.StatusInternalServerError, code: "internal_error"},
 		}
 
@@ -459,7 +518,8 @@ func TestAPIKeyHandlerRevoke(t *testing.T) {
 			"created_at":"2026-12-26T10:00:00Z",
 			"expires_at":null,
 			"revoked_at":"2026-12-27T10:00:00Z",
-			"last_used_at":null
+			"last_used_at":null,
+			"business_line_id":null
 		}}`, rec.Body.String())
 	})
 
