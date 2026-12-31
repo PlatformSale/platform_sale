@@ -1080,23 +1080,14 @@ func TestServiceUpdateIndividualRejectsArchived(t *testing.T) {
 func TestServiceBankAccountMutationsRejectArchived(t *testing.T) {
 	t.Parallel()
 
-	companyID := uuid.New()
-	customerID := uuid.New()
-	accountID := uuid.New()
-	repository := &fakeRepository{
-		byID: &customer.Customer{ID: customerID, CompanyID: companyID, Name: "Acme", State: customer.StateArchived},
-	}
-	transactor := newTestTransactor(repository)
-	service := newTestService(transactor, nil)
-
 	cases := []struct {
 		name string
-		call func() error
+		call func(service *customer.Service) error
 	}{
 		{
 			name: "create bank account",
-			call: func() error {
-				_, err := service.CreateBankAccount(context.Background(), testActor, companyID, customerID, customer.CreateBankAccountInput{
+			call: func(service *customer.Service) error {
+				_, err := service.CreateBankAccount(context.Background(), testActor, uuid.New(), uuid.New(), customer.CreateBankAccountInput{
 					BankName:      "Sberbank",
 					AccountNumber: "40817810000000000000",
 					CurrencyCode:  "RUB",
@@ -1106,9 +1097,9 @@ func TestServiceBankAccountMutationsRejectArchived(t *testing.T) {
 		},
 		{
 			name: "update bank account",
-			call: func() error {
+			call: func(service *customer.Service) error {
 				label := "Updated"
-				_, err := service.UpdateBankAccount(context.Background(), testActor, companyID, accountID, customerID, customer.UpdateBankAccountInput{
+				_, err := service.UpdateBankAccount(context.Background(), testActor, uuid.New(), uuid.New(), uuid.New(), customer.UpdateBankAccountInput{
 					Label: &label,
 				})
 				return err
@@ -1116,8 +1107,8 @@ func TestServiceBankAccountMutationsRejectArchived(t *testing.T) {
 		},
 		{
 			name: "close bank account",
-			call: func() error {
-				_, err := service.CloseBankAccount(context.Background(), testActor, companyID, accountID, customerID)
+			call: func(service *customer.Service) error {
+				_, err := service.CloseBankAccount(context.Background(), testActor, uuid.New(), uuid.New(), uuid.New())
 				return err
 			},
 		},
@@ -1127,7 +1118,15 @@ func TestServiceBankAccountMutationsRejectArchived(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			require.ErrorIs(t, tc.call(), customer.ErrArchived)
+			companyID := uuid.New()
+			customerID := uuid.New()
+			repository := &fakeRepository{
+				byID: &customer.Customer{ID: customerID, CompanyID: companyID, Name: "Acme", State: customer.StateArchived},
+			}
+			transactor := newTestTransactor(repository)
+			service := newTestService(transactor, nil)
+
+			require.ErrorIs(t, tc.call(service), customer.ErrArchived)
 			assert.Nil(t, repository.createdAccount)
 			assert.Nil(t, repository.lastUpdateAccount)
 			assert.Empty(t, transactor.audit.entries)
