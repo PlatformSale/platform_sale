@@ -13,6 +13,60 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const closeActiveBankAccountsByCustomer = `-- name: CloseActiveBankAccountsByCustomer :many
+UPDATE bank_accounts ba
+SET valid_to = $1, state = 'closed', updated_at = $1
+FROM customers c
+WHERE ba.customer_id = $2
+  AND c.id = ba.customer_id
+  AND c.company_id = $3
+  AND c.state = 'archived'
+  AND ba.state = 'active'
+  AND ba.valid_to IS NULL
+RETURNING ba.id, ba.customer_id, ba.label, ba.bank_name, ba.bank_identifier, ba.account_number, ba.iban, ba.correspondent_account, ba.currency_code, ba.state, ba.valid_from, ba.valid_to, ba.created_at, ba.updated_at
+`
+
+type CloseActiveBankAccountsByCustomerParams struct {
+	ValidTo    pgtype.Timestamptz
+	CustomerID uuid.UUID
+	CompanyID  uuid.UUID
+}
+
+func (q *Queries) CloseActiveBankAccountsByCustomer(ctx context.Context, arg CloseActiveBankAccountsByCustomerParams) ([]BankAccount, error) {
+	rows, err := q.db.Query(ctx, closeActiveBankAccountsByCustomer, arg.ValidTo, arg.CustomerID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BankAccount{}
+	for rows.Next() {
+		var i BankAccount
+		if err := rows.Scan(
+			&i.ID,
+			&i.CustomerID,
+			&i.Label,
+			&i.BankName,
+			&i.BankIdentifier,
+			&i.AccountNumber,
+			&i.Iban,
+			&i.CorrespondentAccount,
+			&i.CurrencyCode,
+			&i.State,
+			&i.ValidFrom,
+			&i.ValidTo,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const closeBankAccount = `-- name: CloseBankAccount :one
 UPDATE bank_accounts ba
 SET valid_to = $1, state = 'closed', updated_at = $2
@@ -21,6 +75,7 @@ WHERE ba.id = $3
   AND ba.customer_id = $4
   AND c.id = ba.customer_id
   AND c.company_id = $5
+  AND c.state = 'active'
   AND ba.state = 'active'
   AND ba.valid_to IS NULL
 RETURNING ba.id, ba.customer_id, ba.label, ba.bank_name, ba.bank_identifier, ba.account_number, ba.iban, ba.correspondent_account, ba.currency_code, ba.state, ba.valid_from, ba.valid_to, ba.created_at, ba.updated_at
@@ -93,7 +148,7 @@ SELECT
     $11,
     $12
 FROM customers c
-WHERE c.id = $13 AND c.company_id = $14
+WHERE c.id = $13 AND c.company_id = $14 AND c.state = 'active'
 RETURNING id, customer_id, label, bank_name, bank_identifier, account_number, iban, correspondent_account, currency_code, state, valid_from, valid_to, created_at, updated_at
 `
 
@@ -278,6 +333,7 @@ WHERE ba.id = $9
   AND ba.customer_id = $10
   AND c.id = ba.customer_id
   AND c.company_id = $11
+  AND c.state = 'active'
   AND ba.state = 'active'
   AND ($12::timestamptz IS NULL OR ba.updated_at = $12::timestamptz)
 RETURNING ba.id, ba.customer_id, ba.label, ba.bank_name, ba.bank_identifier, ba.account_number, ba.iban, ba.correspondent_account, ba.currency_code, ba.state, ba.valid_from, ba.valid_to, ba.created_at, ba.updated_at

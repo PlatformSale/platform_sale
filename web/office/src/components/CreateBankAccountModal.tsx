@@ -121,6 +121,11 @@ function BankAccountForm({
         }
       }
 
+      if (err instanceof ApiError && err.code === 'archived') {
+        setFormError('The customer is archived. Restore the customer to edit bank accounts.');
+        return;
+      }
+
       if (err instanceof ApiError && err.code === 'invalid_currency_code') {
         form.setFields([{ name: 'currency_code', errors: ['Enter a 3-letter currency code.'] }]);
         return;

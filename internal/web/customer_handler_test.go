@@ -819,6 +819,21 @@ func TestCustomerHandlerUpdateState(t *testing.T) {
 		}}`, rec.Body.String())
 	})
 
+	t.Run("restores an archived customer", func(t *testing.T) {
+		t.Parallel()
+
+		env := newCustomerTestEnv(t)
+		restored := sampleCustomer()
+		env.service.transitionRes = restored
+
+		rec := env.do(t, http.MethodPatch, "/api/office/customers/"+restored.ID.String()+"/state", `{"state":"active"}`, true, true)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, 1, env.service.transitionCalls)
+		assert.Equal(t, customer.StateActive, env.service.transitionNext)
+		assert.Contains(t, rec.Body.String(), `"state":"active"`)
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		t.Parallel()
 
@@ -1124,6 +1139,7 @@ func TestCustomerHandlerUpdate(t *testing.T) {
 			{name: "not found", err: customer.ErrNotFound, status: http.StatusNotFound, code: "not_found"},
 			{name: "email taken", err: customer.ErrEmailTaken, status: http.StatusConflict, code: "email_taken"},
 			{name: "conflict", err: customer.ErrUpdateConflict, status: http.StatusConflict, code: "conflict"},
+			{name: "archived", err: customer.ErrArchived, status: http.StatusConflict, code: "archived"},
 			{name: "invalid name", err: customer.ErrInvalidName, status: http.StatusUnprocessableEntity, code: "invalid_name"},
 		}
 
@@ -1490,6 +1506,26 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 				code:   "invalid_transition",
 			},
 			{
+				name: "archived customer on create",
+				setup: func(env *customerTestEnv) {
+					env.service.createBankAccountErr = customer.ErrArchived
+				},
+				method: http.MethodPost,
+				path:   "/api/office/customers/" + customerID.String() + "/bank-accounts",
+				status: http.StatusConflict,
+				code:   "archived",
+			},
+			{
+				name: "archived customer on close",
+				setup: func(env *customerTestEnv) {
+					env.service.closeBankAccountErr = customer.ErrArchived
+				},
+				method: http.MethodPost,
+				path:   "/api/office/customers/" + customerID.String() + "/bank-accounts/" + accountID.String() + "/close",
+				status: http.StatusConflict,
+				code:   "archived",
+			},
+			{
 				name: "update conflict",
 				setup: func(env *customerTestEnv) {
 					env.service.updateBankAccountErr = customer.ErrBankAccountUpdateConflict
@@ -1498,6 +1534,16 @@ func TestCustomerHandlerBankAccounts(t *testing.T) {
 				path:   "/api/office/customers/" + customerID.String() + "/bank-accounts/" + accountID.String(),
 				status: http.StatusConflict,
 				code:   "conflict",
+			},
+			{
+				name: "archived customer on update",
+				setup: func(env *customerTestEnv) {
+					env.service.updateBankAccountErr = customer.ErrArchived
+				},
+				method: http.MethodPatch,
+				path:   "/api/office/customers/" + customerID.String() + "/bank-accounts/" + accountID.String(),
+				status: http.StatusConflict,
+				code:   "archived",
 			},
 			{
 				name: "update closed account",

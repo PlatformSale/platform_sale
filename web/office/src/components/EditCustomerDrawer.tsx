@@ -132,6 +132,9 @@ function EditCustomerForm({
           case 'invalid_name':
             setFormError('Enter valid customer name details.');
             return;
+          case 'archived':
+            setFormError('Restore the customer to edit it.');
+            return;
           case 'conflict':
             setFormError('The customer was changed by another user. The latest data has been loaded.');
             onUpdated();
