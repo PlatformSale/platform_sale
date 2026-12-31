@@ -5,7 +5,7 @@ import "fmt"
 type State string
 
 const (
-	StateActive   State = "active"
+	StateActive State = "active"
 	// StateArchived is a logical deletion: the company stops working with the
 	// customer. The record stays readable (history, audit, external API) but
 	// becomes read-only. Archiving closes all active bank accounts of the
