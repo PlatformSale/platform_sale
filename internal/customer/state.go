@@ -5,10 +5,17 @@ import "fmt"
 type State string
 
 const (
-	StateActive   State = "active"
+	StateActive State = "active"
+	// StateArchived is a logical deletion: the company stops working with the
+	// customer. The record stays readable (history, audit, external API) but
+	// becomes read-only. Archiving closes all active bank accounts of the
+	// customer (valid_to = archive time); unarchive does not reopen them.
 	StateArchived State = "archived"
 )
 
+// stateTransitions allows active <-> archived: archiving freezes the customer
+// as read-only and unarchive (restore) returns editability without reopening
+// the bank accounts closed by the archive cascade.
 var stateTransitions = map[State][]State{
 	StateActive:   {StateArchived},
 	StateArchived: {StateActive},

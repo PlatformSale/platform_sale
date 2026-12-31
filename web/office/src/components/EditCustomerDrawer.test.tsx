@@ -179,6 +179,16 @@ describe('EditCustomerDrawer', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('explains that an archived customer must be restored', async () => {
+    mockedUpdateCustomer.mockRejectedValue(new ApiError(409, 'archived'));
+    const user = userEvent.setup();
+    renderDrawer({ ...companyCustomer, state: 'archived' });
+
+    await user.click(await screen.findByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Restore the customer to edit it.')).toBeInTheDocument();
+  });
+
   it('shows a form-level error for invalid names', async () => {
     mockedUpdateCustomer.mockRejectedValue(new ApiError(422, 'invalid_name'));
     const user = userEvent.setup();

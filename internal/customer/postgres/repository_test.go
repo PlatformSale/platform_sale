@@ -571,6 +571,77 @@ func TestRepositoryUpdateRejectsForeignCompany(t *testing.T) {
 	require.ErrorIs(t, err, customer.ErrNotFound)
 }
 
+func TestRepositoryUpdateRejectsArchived(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+
+	created := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	archiveTime := created.UpdatedAt.Add(time.Hour)
+	archived, err := repository.UpdateState(ctx, created.ID, tn.company.ID, customer.StateActive, customer.StateArchived, archiveTime)
+	require.NoError(t, err)
+	assert.Equal(t, customer.StateArchived, archived.State)
+
+	updated := *created
+	updated.Name = "Should Not Apply"
+	updated.UpdatedAt = archiveTime.Add(time.Hour)
+	_, err = repository.Update(ctx, &updated, timePointer(created.UpdatedAt))
+	require.ErrorIs(t, err, customer.ErrArchived)
+
+	found, err := repository.GetByID(ctx, created.ID, access.Scope{CompanyID: tn.company.ID})
+	require.NoError(t, err)
+	assert.Equal(t, "Acme", found.Name)
+	assert.Equal(t, customer.StateArchived, found.State)
+}
+
+func TestRepositoryArchivedCustomerDoesNotBlockSameEmailAndTaxID(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	archived := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "7701234567")
+	_, err := repository.UpdateState(ctx, archived.ID, tn.company.ID, customer.StateActive, customer.StateArchived, now.Add(time.Hour))
+	require.NoError(t, err)
+
+	recreated, err := repository.Create(ctx, mustCompanyCustomer(t, tn, "buyer@example.com", "7701234567", now.Add(2*time.Hour)))
+	require.NoError(t, err)
+	assert.NotEqual(t, archived.ID, recreated.ID)
+
+	_, err = repository.Create(ctx, mustCompanyCustomer(t, tn, "buyer@example.com", "7709999999", now.Add(3*time.Hour)))
+	require.ErrorIs(t, err, customer.ErrEmailTaken)
+
+	_, err = repository.Create(ctx, mustCompanyCustomer(t, tn, "other@example.com", "7701234567", now.Add(3*time.Hour)))
+	require.ErrorIs(t, err, customer.ErrTaxIDTaken)
+}
+
+func TestRepositoryUnarchiveRejectsTakenEmailAndTaxID(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	emailHolder := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+	taxHolder := createCompanyCustomer(t, ctx, repository, tn, "holder@example.com", "7701234567")
+
+	_, err := repository.UpdateState(ctx, emailHolder.ID, tn.company.ID, customer.StateActive, customer.StateArchived, now.Add(time.Hour))
+	require.NoError(t, err)
+	_, err = repository.UpdateState(ctx, taxHolder.ID, tn.company.ID, customer.StateActive, customer.StateArchived, now.Add(time.Hour))
+	require.NoError(t, err)
+
+	_, err = repository.Create(ctx, mustCompanyCustomer(t, tn, "buyer@example.com", "", now.Add(2*time.Hour)))
+	require.NoError(t, err)
+	_, err = repository.Create(ctx, mustCompanyCustomer(t, tn, "other@example.com", "7701234567", now.Add(2*time.Hour)))
+	require.NoError(t, err)
+
+	_, err = repository.UpdateState(ctx, emailHolder.ID, tn.company.ID, customer.StateArchived, customer.StateActive, now.Add(3*time.Hour))
+	require.ErrorIs(t, err, customer.ErrEmailTaken)
+
+	_, err = repository.UpdateState(ctx, taxHolder.ID, tn.company.ID, customer.StateArchived, customer.StateActive, now.Add(3*time.Hour))
+	require.ErrorIs(t, err, customer.ErrTaxIDTaken)
+}
+
 func TestRepositoryBankAccountLifecycle(t *testing.T) {
 	repository, pool := setupRepository(t)
 	ctx := t.Context()
@@ -730,4 +801,114 @@ func TestRepositoryBankAccountsScopedByCompany(t *testing.T) {
 	found, err := repository.GetBankAccountByID(ctx, tn.company.ID, created.ID, customerCreated.ID)
 	require.NoError(t, err)
 	assert.Equal(t, customer.BankAccountStateActive, found.State)
+}
+
+func TestRepositoryBankAccountMutationsRejectArchived(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	customerCreated := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+
+	account, err := customer.NewBankAccount(customerCreated.ID, customer.CreateBankAccountInput{
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+	}, now)
+	require.NoError(t, err)
+	created, err := repository.CreateBankAccount(ctx, tn.company.ID, account)
+	require.NoError(t, err)
+
+	archiveTime := now.Add(time.Hour)
+	_, err = repository.UpdateState(ctx, customerCreated.ID, tn.company.ID, customer.StateActive, customer.StateArchived, archiveTime)
+	require.NoError(t, err)
+
+	newAccount, err := customer.NewBankAccount(customerCreated.ID, customer.CreateBankAccountInput{
+		BankName:      "Tinkoff",
+		AccountNumber: "40817810000000000001",
+		CurrencyCode:  "RUB",
+	}, now.Add(2*time.Hour))
+	require.NoError(t, err)
+	_, err = repository.CreateBankAccount(ctx, tn.company.ID, newAccount)
+	require.ErrorIs(t, err, customer.ErrArchived)
+
+	updated := *created
+	updated.Label = "Updated"
+	updated.UpdatedAt = archiveTime.Add(time.Hour)
+	_, err = repository.UpdateBankAccount(ctx, tn.company.ID, &updated, nil)
+	require.ErrorIs(t, err, customer.ErrArchived)
+
+	_, err = repository.CloseBankAccount(ctx, tn.company.ID, created.ID, customerCreated.ID, archiveTime.Add(time.Hour))
+	require.ErrorIs(t, err, customer.ErrArchived)
+}
+
+func TestRepositoryCloseActiveBankAccountsByCustomer(t *testing.T) {
+	repository, pool := setupRepository(t)
+	ctx := t.Context()
+	tn := seedTenant(t, ctx, pool, "one")
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	customerCreated := createCompanyCustomer(t, ctx, repository, tn, "buyer@example.com", "")
+	otherCustomer := createCompanyCustomer(t, ctx, repository, tn, "other@example.com", "")
+
+	first, err := customer.NewBankAccount(customerCreated.ID, customer.CreateBankAccountInput{
+		BankName:      "Sberbank",
+		AccountNumber: "40817810000000000000",
+		CurrencyCode:  "RUB",
+	}, now)
+	require.NoError(t, err)
+	firstCreated, err := repository.CreateBankAccount(ctx, tn.company.ID, first)
+	require.NoError(t, err)
+
+	second, err := customer.NewBankAccount(customerCreated.ID, customer.CreateBankAccountInput{
+		BankName:      "Tinkoff",
+		AccountNumber: "40817810000000000001",
+		CurrencyCode:  "RUB",
+	}, now)
+	require.NoError(t, err)
+	secondCreated, err := repository.CreateBankAccount(ctx, tn.company.ID, second)
+	require.NoError(t, err)
+
+	otherAccount, err := customer.NewBankAccount(otherCustomer.ID, customer.CreateBankAccountInput{
+		BankName:      "Alpha",
+		AccountNumber: "40817810000000000002",
+		CurrencyCode:  "RUB",
+	}, now)
+	require.NoError(t, err)
+	otherCreated, err := repository.CreateBankAccount(ctx, tn.company.ID, otherAccount)
+	require.NoError(t, err)
+
+	preClosedAt := now.Add(30 * time.Minute)
+	_, err = repository.CloseBankAccount(ctx, tn.company.ID, secondCreated.ID, customerCreated.ID, preClosedAt)
+	require.NoError(t, err)
+
+	// The guard in SQL: nothing is closed while the customer is still active.
+	touched, err := repository.CloseActiveBankAccountsByCustomer(ctx, tn.company.ID, customerCreated.ID, now.Add(45*time.Minute))
+	require.NoError(t, err)
+	assert.Empty(t, touched)
+
+	archiveTime := now.Add(time.Hour)
+	_, err = repository.UpdateState(ctx, customerCreated.ID, tn.company.ID, customer.StateActive, customer.StateArchived, archiveTime)
+	require.NoError(t, err)
+
+	closed, err := repository.CloseActiveBankAccountsByCustomer(ctx, tn.company.ID, customerCreated.ID, archiveTime)
+	require.NoError(t, err)
+	require.Len(t, closed, 1)
+	assert.Equal(t, firstCreated.ID, closed[0].ID)
+	assert.Equal(t, customer.BankAccountStateClosed, closed[0].State)
+	assert.True(t, archiveTime.Equal(closed[0].ValidTo))
+	assert.True(t, archiveTime.Equal(closed[0].UpdatedAt))
+
+	again, err := repository.CloseActiveBankAccountsByCustomer(ctx, tn.company.ID, customerCreated.ID, archiveTime.Add(time.Hour))
+	require.NoError(t, err)
+	assert.Empty(t, again)
+
+	otherFound, err := repository.GetBankAccountByID(ctx, tn.company.ID, otherCreated.ID, otherCustomer.ID)
+	require.NoError(t, err)
+	assert.Equal(t, customer.BankAccountStateActive, otherFound.State)
+
+	secondFound, err := repository.GetBankAccountByID(ctx, tn.company.ID, secondCreated.ID, customerCreated.ID)
+	require.NoError(t, err)
+	assert.True(t, preClosedAt.Equal(secondFound.ValidTo))
 }

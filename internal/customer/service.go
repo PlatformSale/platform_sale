@@ -24,6 +24,7 @@ type Repository interface {
 	ListBankAccounts(ctx context.Context, companyID, customerID uuid.UUID) ([]BankAccount, error)
 	UpdateBankAccount(ctx context.Context, companyID uuid.UUID, a *BankAccount, expectedUpdatedAt *time.Time) (*BankAccount, error)
 	CloseBankAccount(ctx context.Context, companyID, id, customerID uuid.UUID, validTo time.Time) (*BankAccount, error)
+	CloseActiveBankAccountsByCustomer(ctx context.Context, companyID, customerID uuid.UUID, closedAt time.Time) ([]BankAccount, error)
 }
 
 type Service struct {
@@ -109,6 +110,10 @@ func (s *Service) UpdateCompany(ctx context.Context, actor audit.Actor, id, comp
 			return err
 		}
 
+		if current.State == StateArchived {
+			return ErrArchived
+		}
+
 		before := *current
 		if err := current.ApplyCompanyUpdate(input, s.now()); err != nil {
 			return err
@@ -144,6 +149,10 @@ func (s *Service) UpdateIndividual(ctx context.Context, actor audit.Actor, id, c
 		current, err := repos.Customers.GetByID(ctx, id, access.Scope{CompanyID: companyID})
 		if err != nil {
 			return err
+		}
+
+		if current.State == StateArchived {
+			return ErrArchived
 		}
 
 		before := *current
@@ -211,6 +220,29 @@ func (s *Service) TransitionState(ctx context.Context, actor audit.Actor, id, co
 			return err
 		}
 
+		if current.State == StateArchived {
+			closedAccounts, closeErr := repos.Customers.CloseActiveBankAccountsByCustomer(ctx, updated.CompanyID, updated.ID, updated.UpdatedAt)
+			if closeErr != nil {
+				return closeErr
+			}
+
+			for i := range closedAccounts {
+				closed := closedAccounts[i]
+				before := closed
+				before.State = BankAccountStateActive
+				before.ValidTo = time.Time{}
+
+				entry, entryErr := newBankAccountClosedEntry(updated.CompanyID, &before, &closed, actor, closed.UpdatedAt)
+				if entryErr != nil {
+					return entryErr
+				}
+
+				if err := recordAudit(ctx, repos.Audit, entry); err != nil {
+					return err
+				}
+			}
+		}
+
 		entry, entryErr := newCustomerStateEntry(currentState, updated.State, actor, updated)
 		if entryErr != nil {
 			return entryErr
@@ -229,8 +261,13 @@ func (s *Service) CreateBankAccount(ctx context.Context, actor audit.Actor, comp
 	var created *BankAccount
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		if _, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID}); err != nil {
+		current, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID})
+		if err != nil {
 			return err
+		}
+
+		if current.State == StateArchived {
+			return ErrArchived
 		}
 
 		a, err := NewBankAccount(customerID, input, s.now())
@@ -277,8 +314,13 @@ func (s *Service) UpdateBankAccount(ctx context.Context, actor audit.Actor, comp
 	var updated *BankAccount
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		if _, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID}); err != nil {
+		currentCustomer, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID})
+		if err != nil {
 			return err
+		}
+
+		if currentCustomer.State == StateArchived {
+			return ErrArchived
 		}
 
 		current, err := repos.Customers.GetBankAccountByID(ctx, companyID, id, customerID)
@@ -318,8 +360,13 @@ func (s *Service) CloseBankAccount(ctx context.Context, actor audit.Actor, compa
 	var closed *BankAccount
 
 	err := s.transactor.WithinTx(ctx, func(repos Repositories) error {
-		if _, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID}); err != nil {
+		currentCustomer, err := repos.Customers.GetByID(ctx, customerID, access.Scope{CompanyID: companyID})
+		if err != nil {
 			return err
+		}
+
+		if currentCustomer.State == StateArchived {
+			return ErrArchived
 		}
 
 		a, err := repos.Customers.GetBankAccountByID(ctx, companyID, id, customerID)

@@ -10,6 +10,7 @@ import {
   Space,
   Spin,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 
@@ -252,7 +253,13 @@ export function CustomerPage() {
           </div>
         </div>
         <Space>
-          <Button onClick={() => setEditOpen(true)}>Edit</Button>
+          <Tooltip title={isActive ? undefined : 'Restore the customer to edit it'}>
+            <span>
+              <Button disabled={!isActive} onClick={() => setEditOpen(true)}>
+                Edit
+              </Button>
+            </span>
+          </Tooltip>
           <Popconfirm
             title={transitionTitle}
             okText={transitionLabel}
@@ -267,6 +274,15 @@ export function CustomerPage() {
       </div>
 
       {actionError && <Alert type="error" showIcon title={actionError} className="page-alert" />}
+
+      {!isActive && (
+        <Alert
+          type="warning"
+          showIcon
+          title="This customer is archived and read-only. Restore the customer to edit it."
+          className="page-alert"
+        />
+      )}
 
       <Card>
         <Descriptions column={2} items={baseItems} />
@@ -283,7 +299,7 @@ export function CustomerPage() {
         </Card>
       </div>
 
-      <BankAccountsSection customerId={customer.id} />
+      <BankAccountsSection customerId={customer.id} customerArchived={!isActive} />
 
       <EditCustomerDrawer
         open={editOpen}

@@ -857,6 +857,8 @@ func writeCustomerError(c *gin.Context, err error) {
 		abortJSON(c, http.StatusConflict, "email_taken")
 	case errors.Is(err, customer.ErrTaxIDTaken):
 		abortJSON(c, http.StatusConflict, "tax_id_taken")
+	case errors.Is(err, customer.ErrArchived):
+		abortJSON(c, http.StatusConflict, "archived")
 	case errors.Is(err, customer.ErrStateConflict):
 		abortJSON(c, http.StatusConflict, "state_conflict")
 	case errors.Is(err, customer.ErrUpdateConflict):

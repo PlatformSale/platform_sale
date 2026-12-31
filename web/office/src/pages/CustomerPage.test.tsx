@@ -165,6 +165,22 @@ describe('CustomerPage', () => {
     expect(await screen.findByText('Active')).toBeInTheDocument();
   });
 
+  it('disables editing for an archived customer', async () => {
+    mockedGetCustomer.mockResolvedValue({ customer: { ...companyCustomer, state: 'archived' } });
+    const user = userEvent.setup();
+    renderCustomer();
+
+    await screen.findByRole('heading', { name: 'Acme LLC' });
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Restore' })).toBeEnabled();
+    expect(
+      screen.getByText('This customer is archived and read-only. Restore the customer to edit it.'),
+    ).toBeInTheDocument();
+
+    await user.hover(screen.getByRole('button', { name: 'Edit' }));
+    expect(await screen.findByText('Restore the customer to edit it')).toBeInTheDocument();
+  });
+
   it('reloads the customer after a state conflict', async () => {
     mockedGetCustomer
       .mockResolvedValueOnce({ customer: companyCustomer })

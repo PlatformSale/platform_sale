@@ -20,7 +20,7 @@ const STATE_LABELS: Record<BankAccount['state'], string> = {
   closed: 'Closed',
 };
 
-export function BankAccountsSection({ customerId }: { customerId: string }) {
+export function BankAccountsSection({ customerId, customerArchived = false }: { customerId: string; customerArchived?: boolean }) {
   const navigate = useNavigate();
   const { signOut } = useAuth();
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
@@ -106,6 +106,11 @@ export function BankAccountsSection({ customerId }: { customerId: string }) {
         return;
       }
 
+      if (err instanceof ApiError && err.code === 'archived') {
+        setActionError('The customer is archived. Restore the customer to edit bank accounts.');
+        return;
+      }
+
       if (err instanceof ApiError && err.status === 404) {
         setActionError('The bank account could not be found.');
         return;
@@ -172,7 +177,7 @@ export function BankAccountsSection({ customerId }: { customerId: string }) {
       title: 'Actions',
       key: 'actions',
       render: (_value, record) =>
-        record.state === 'active' ? (
+        !customerArchived && record.state === 'active' ? (
           <Space>
             <Button aria-label="Edit" size="small" onClick={() => setEditingAccount(record)}>
               Edit
@@ -200,9 +205,11 @@ export function BankAccountsSection({ customerId }: { customerId: string }) {
         <Title level={4} className="section-title">
           Bank accounts
         </Title>
-        <Button type="primary" onClick={() => setModalOpen(true)}>
-          Add account
-        </Button>
+        {!customerArchived && (
+          <Button type="primary" onClick={() => setModalOpen(true)}>
+            Add account
+          </Button>
+        )}
       </div>
 
       {actionError && (

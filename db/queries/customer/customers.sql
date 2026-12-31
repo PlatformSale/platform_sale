@@ -49,7 +49,7 @@ RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, cr
 -- name: UpdateCustomer :one
 UPDATE customers
 SET name = $1, email = $2, tax_id = $3, updated_at = $4
-WHERE id = $5 AND company_id = $6
+WHERE id = $5 AND company_id = $6 AND state = 'active'
   AND (sqlc.narg('expected_updated_at')::timestamptz IS NULL OR updated_at = sqlc.narg('expected_updated_at')::timestamptz)
 RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at;
 

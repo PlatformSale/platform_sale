@@ -346,7 +346,7 @@ func (q *Queries) UpdateCompanyDetails(ctx context.Context, arg UpdateCompanyDet
 const updateCustomer = `-- name: UpdateCustomer :one
 UPDATE customers
 SET name = $1, email = $2, tax_id = $3, updated_at = $4
-WHERE id = $5 AND company_id = $6
+WHERE id = $5 AND company_id = $6 AND state = 'active'
   AND ($7::timestamptz IS NULL OR updated_at = $7::timestamptz)
 RETURNING id, company_id, business_line_id, kind, name, email, tax_id, state, created_at, updated_at
 `

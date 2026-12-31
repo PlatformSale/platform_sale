@@ -14,6 +14,7 @@ var (
 	ErrInvalidCurrencyCode          = errors.New("invalid currency code")
 	ErrInvalidState                 = errors.New("invalid customer state")
 	ErrInvalidTransition            = errors.New("invalid customer state transition")
+	ErrArchived                     = errors.New("customer is archived")
 	ErrStateConflict                = errors.New("customer state changed concurrently")
 	ErrUpdateConflict               = errors.New("customer changed concurrently")
 	ErrEmailTaken                   = errors.New("customer email already taken")

@@ -230,12 +230,17 @@ func (r *Repository) update(ctx context.Context, c *customer.Customer, expectedU
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			if _, getErr := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: c.ID, CompanyID: c.CompanyID}); getErr != nil {
+			row, getErr := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: c.ID, CompanyID: c.CompanyID})
+			if getErr != nil {
 				if errors.Is(getErr, pgx.ErrNoRows) {
 					return nil, customer.ErrNotFound
 				}
 
 				return nil, fmt.Errorf("get customer by id: %w", getErr)
+			}
+
+			if row.State == string(customer.StateArchived) {
+				return nil, customer.ErrArchived
 			}
 
 			return nil, customer.ErrUpdateConflict
@@ -351,6 +356,10 @@ func (r *Repository) UpdateState(ctx context.Context, id, companyID uuid.UUID, c
 			return nil, customer.ErrStateConflict
 		}
 
+		if mapped := mapCustomerUniqueViolation(err); mapped != nil {
+			return nil, mapped
+		}
+
 		return nil, fmt.Errorf("update customer state: %w", err)
 	}
 
@@ -377,6 +386,19 @@ func (r *Repository) CreateBankAccount(ctx context.Context, companyID uuid.UUID,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			row, getErr := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: a.CustomerID, CompanyID: companyID})
+			if getErr != nil {
+				if errors.Is(getErr, pgx.ErrNoRows) {
+					return nil, customer.ErrNotFound
+				}
+
+				return nil, fmt.Errorf("get customer by id: %w", getErr)
+			}
+
+			if row.State == string(customer.StateArchived) {
+				return nil, customer.ErrArchived
+			}
+
 			return nil, customer.ErrNotFound
 		}
 
@@ -457,6 +479,19 @@ func (r *Repository) UpdateBankAccount(ctx context.Context, companyID uuid.UUID,
 				return nil, fmt.Errorf("get bank account by id: %w", getErr)
 			}
 
+			customerRow, customerErr := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: a.CustomerID, CompanyID: companyID})
+			if customerErr != nil {
+				if errors.Is(customerErr, pgx.ErrNoRows) {
+					return nil, customer.ErrBankAccountNotFound
+				}
+
+				return nil, fmt.Errorf("get customer by id: %w", customerErr)
+			}
+
+			if customerRow.State == string(customer.StateArchived) {
+				return nil, customer.ErrArchived
+			}
+
 			if customer.BankAccountState(found.State) != customer.BankAccountStateActive {
 				return nil, customer.ErrInvalidBankAccountState
 			}
@@ -493,6 +528,19 @@ func (r *Repository) CloseBankAccount(ctx context.Context, companyID, id, custom
 				return nil, fmt.Errorf("get bank account by id: %w", getErr)
 			}
 
+			customerRow, customerErr := r.queries.GetCustomerByID(ctx, GetCustomerByIDParams{ID: customerID, CompanyID: companyID})
+			if customerErr != nil {
+				if errors.Is(customerErr, pgx.ErrNoRows) {
+					return nil, customer.ErrBankAccountNotFound
+				}
+
+				return nil, fmt.Errorf("get customer by id: %w", customerErr)
+			}
+
+			if customerRow.State == string(customer.StateArchived) {
+				return nil, customer.ErrArchived
+			}
+
 			return nil, customer.ErrBankAccountStateConflict
 		}
 
@@ -501,6 +549,28 @@ func (r *Repository) CloseBankAccount(ctx context.Context, companyID, id, custom
 
 	result := toBankAccountDomain(row)
 	return &result, nil
+}
+
+// CloseActiveBankAccountsByCustomer closes every active bank account of the
+// customer as of closedAt and returns the closed accounts. It runs a single
+// UPDATE without its own transaction wrapper so it can join a caller-managed
+// transaction through the customer transactor.
+func (r *Repository) CloseActiveBankAccountsByCustomer(ctx context.Context, companyID, customerID uuid.UUID, closedAt time.Time) ([]customer.BankAccount, error) {
+	rows, err := r.queries.CloseActiveBankAccountsByCustomer(ctx, CloseActiveBankAccountsByCustomerParams{
+		ValidTo:    timestamptzParam(closedAt),
+		CustomerID: customerID,
+		CompanyID:  companyID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("close active bank accounts by customer: %w", err)
+	}
+
+	accounts := make([]customer.BankAccount, 0, len(rows))
+	for _, row := range rows {
+		accounts = append(accounts, toBankAccountDomain(row))
+	}
+
+	return accounts, nil
 }
 
 func loadDetails(ctx context.Context, q *Queries, c *customer.Customer) error {
@@ -544,10 +614,12 @@ func loadDetails(ctx context.Context, q *Queries, c *customer.Customer) error {
 	return nil
 }
 
-func mapCustomerWriteError(err error) error {
+// mapCustomerUniqueViolation maps unique violations on the customers email and
+// tax id indexes to domain errors and returns nil for any other error.
+func mapCustomerUniqueViolation(err error) error {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
-		return fmt.Errorf("create customer: %w", err)
+		return nil
 	}
 
 	switch pgErr.ConstraintName {
@@ -556,8 +628,16 @@ func mapCustomerWriteError(err error) error {
 	case customersTaxIDKey:
 		return customer.ErrTaxIDTaken
 	default:
-		return fmt.Errorf("create customer: %w", err)
+		return nil
 	}
+}
+
+func mapCustomerWriteError(err error) error {
+	if mapped := mapCustomerUniqueViolation(err); mapped != nil {
+		return mapped
+	}
+
+	return fmt.Errorf("create customer: %w", err)
 }
 
 func toCustomerDomain(row Customer) customer.Customer {

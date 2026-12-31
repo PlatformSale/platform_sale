@@ -50,11 +50,11 @@ function makeAccount(overrides: Partial<BankAccount> = {}): BankAccount {
   };
 }
 
-function renderSection() {
+function renderSection({ customerArchived = false }: { customerArchived?: boolean } = {}) {
   render(
     <MemoryRouter>
       <AuthProvider>
-        <BankAccountsSection customerId="c-1" />
+        <BankAccountsSection customerId="c-1" customerArchived={customerArchived} />
       </AuthProvider>
     </MemoryRouter>,
   );
@@ -118,6 +118,50 @@ describe('BankAccountsSection', () => {
       }),
     );
     expect(await screen.findByText('New Bank')).toBeInTheDocument();
+  });
+
+  it('hides mutations for an archived customer', async () => {
+    mockedListBankAccounts.mockResolvedValue({ bank_accounts: [makeAccount()] });
+    renderSection({ customerArchived: true });
+
+    expect(await screen.findByText('Main account')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add account' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+  });
+
+  it('explains the archived error on close', async () => {
+    mockedListBankAccounts.mockResolvedValue({ bank_accounts: [makeAccount()] });
+    mockedCloseBankAccount.mockRejectedValue(new ApiError(409, 'archived'));
+    const user = userEvent.setup();
+    renderSection();
+
+    await screen.findByText('Main account');
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await confirmPopconfirm(user, 'Close');
+
+    expect(
+      await screen.findByText('The customer is archived. Restore the customer to edit bank accounts.'),
+    ).toBeInTheDocument();
+    expect(mockedListBankAccounts).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains the archived error when adding an account', async () => {
+    mockedListBankAccounts.mockResolvedValue({ bank_accounts: [] });
+    mockedCreateBankAccount.mockRejectedValue(new ApiError(409, 'archived'));
+    const user = userEvent.setup();
+    renderSection();
+
+    expect(await screen.findByText('No bank accounts yet.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add account' }));
+    await user.type(screen.getByLabelText('Bank name'), 'New Bank');
+    await user.type(screen.getByLabelText('Account number'), '987654');
+    await user.type(screen.getByLabelText('Currency code'), 'usd');
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    expect(
+      await screen.findByText('The customer is archived. Restore the customer to edit bank accounts.'),
+    ).toBeInTheDocument();
   });
 
   it('closes an active account and updates the row', async () => {
