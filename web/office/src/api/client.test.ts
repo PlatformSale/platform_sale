@@ -70,4 +70,45 @@ describe('apiRequest', () => {
 
     await expect(apiRequest('/api/auth/me')).rejects.toEqual(new ApiError(502, 'request_failed'));
   });
+
+  it('retries once with a fresh CSRF token after refreshing via /api/auth/me on invalid_csrf', async () => {
+    document.cookie = '__Host-csrf=stale-token; Secure; Path=/';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'invalid_csrf' }, 403))
+      .mockImplementationOnce(async () => {
+        document.cookie = '__Host-csrf=fresh-token; Secure; Path=/';
+        return jsonResponse({ user: { id: '1', email: 'user@example.com' } });
+      })
+      .mockResolvedValueOnce(jsonResponse({ customer: { id: '1' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await apiRequest('/api/office/customers/1', { method: 'PATCH', body: { name: 'x' } });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/auth/me');
+    const retryInit = fetchMock.mock.calls[2]?.[1] as RequestInit;
+    expect(retryInit.headers).toMatchObject({ 'X-CSRF-Token': 'fresh-token' });
+    expect(result).toEqual({ customer: { id: '1' } });
+  });
+
+  it('does not retry the original request when the CSRF refresh fails', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ error: 'invalid_csrf' }, 403));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiRequest('/api/office/customers/1', { method: 'POST', body: {} })).rejects.toEqual(
+      new ApiError(403, 'invalid_csrf'),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry on 403 responses other than invalid_csrf', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: 'forbidden' }, 403));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiRequest('/api/office/customers/1', { method: 'PATCH', body: {} })).rejects.toEqual(
+      new ApiError(403, 'forbidden'),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

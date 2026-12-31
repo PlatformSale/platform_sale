@@ -1,5 +1,8 @@
 import { getCSRFToken } from '../lib/csrf';
 
+const CSRF_RETRY_STATUS = 403;
+const CSRF_RETRY_CODE = 'invalid_csrf';
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -18,7 +21,7 @@ export interface RequestOptions {
   headers?: Record<string, string>;
 }
 
-export async function apiRequest<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
+async function requestOnce<T = unknown>(path: string, options: RequestOptions): Promise<T> {
   const method = options.method ?? 'GET';
   const hasBody = options.body !== undefined;
   const headers: Record<string, string> = {
@@ -75,4 +78,28 @@ export async function apiRequest<T = unknown>(path: string, options: RequestOpti
   }
 
   return payload as T;
+}
+
+async function refreshCSRFToken(): Promise<void> {
+  const auth = await import('./auth');
+  await auth.getMe();
+}
+
+export async function apiRequest<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
+  try {
+    return await requestOnce<T>(path, options);
+  } catch (error) {
+    const method = options.method ?? 'GET';
+    if (
+      method === 'GET' ||
+      !(error instanceof ApiError) ||
+      error.status !== CSRF_RETRY_STATUS ||
+      error.code !== CSRF_RETRY_CODE
+    ) {
+      throw error;
+    }
+
+    await refreshCSRFToken();
+    return requestOnce<T>(path, options);
+  }
 }
