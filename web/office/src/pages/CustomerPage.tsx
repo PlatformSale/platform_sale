@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useParams } from 'react-router';
 import {
   Alert,
   Button,
@@ -20,11 +20,9 @@ import {
   transitionCustomerState,
   type Customer,
 } from '../api/customers';
-import { useAuth } from '../auth/AuthProvider';
 import { useBusinessLine } from '../business/BusinessLineProvider';
 import { BankAccountsSection } from '../components/BankAccountsSection';
 import { EditCustomerDrawer } from '../components/EditCustomerDrawer';
-import { isUnauthorizedError } from '../lib/apiErrors';
 import { displayText, formatDateTime } from '../lib/format';
 
 const { Title } = Typography;
@@ -64,8 +62,6 @@ function customerDisplayName(customer: Customer): string {
 
 export function CustomerPage() {
   const { customerId } = useParams<{ customerId: string }>();
-  const navigate = useNavigate();
-  const { signOut } = useAuth();
   const { lines } = useBusinessLine();
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [loading, setLoading] = useState(true);
@@ -99,11 +95,6 @@ export function CustomerPage() {
         if (!active) {
           return;
         }
-        if (isUnauthorizedError(err)) {
-          signOut();
-          navigate('/login', { replace: true });
-          return;
-        }
         if (err instanceof ApiError && err.status === 404) {
           setNotFound(true);
           return;
@@ -119,7 +110,7 @@ export function CustomerPage() {
     return () => {
       active = false;
     };
-  }, [customerId, reloadNonce, navigate, signOut]);
+  }, [customerId, reloadNonce]);
 
   const reload = () => setReloadNonce((value) => value + 1);
   const handleUpdated = (updated?: Customer) => {
@@ -143,11 +134,6 @@ export function CustomerPage() {
       const response = await transitionCustomerState(customer.id, targetState);
       setCustomer(response.customer);
     } catch (err) {
-      if (isUnauthorizedError(err)) {
-        signOut();
-        navigate('/login', { replace: true });
-        return;
-      }
       if (err instanceof ApiError && err.code === 'state_conflict') {
         setActionError('The customer state changed. The customer has been reloaded.');
         setReloadNonce((value) => value + 1);

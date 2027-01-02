@@ -267,16 +267,17 @@ func run() error {
 		IdleTimeout:       cfg.Server.IdleTimeout,
 	}
 
-	if err := riverClient.Start(ctx); err != nil {
+	if err := riverClient.Start(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("start river: %w", err)
 	}
-	defer func() {
+	stopRiver := func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := riverClient.Stop(stopCtx); err != nil {
 			slog.Error("stop river", "error", err)
 		}
-	}()
+	}
+	defer stopRiver()
 
 	serveErr := make(chan error, 1)
 	go func() {
@@ -301,6 +302,11 @@ func run() error {
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown http server: %w", err)
+	}
+	stopRiver()
+
+	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("serve http: %w", err)
 	}
 
 	slog.Info("http server stopped")

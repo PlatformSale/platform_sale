@@ -8,11 +8,8 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { useNavigate } from 'react-router';
 
 import { listBusinessLines, type BusinessLine } from '../api/businessLines';
-import { useAuth } from '../auth/AuthProvider';
-import { isUnauthorizedError } from '../lib/apiErrors';
 
 export const BUSINESS_LINE_STORAGE_KEY = 'office.businessLineId';
 
@@ -38,8 +35,6 @@ function pickSelectedId(activeLines: BusinessLine[]): string | null {
 }
 
 export function BusinessLineProvider({ children }: { children: ReactNode }) {
-  const navigate = useNavigate();
-  const { signOut } = useAuth();
   const [lines, setLines] = useState<BusinessLine[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -74,19 +69,13 @@ export function BusinessLineProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (isUnauthorizedError(err)) {
-        signOut();
-        navigate('/login', { replace: true });
-        return;
-      }
-
       setError('Unable to load business lines. Please try again.');
     } finally {
       if (requestId === requestIdRef.current) {
         setLoading(false);
       }
     }
-  }, [navigate, signOut]);
+  }, []);
 
   useEffect(() => {
     void reload();

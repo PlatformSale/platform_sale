@@ -1,13 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link } from 'react-router';
 import { Alert, Button, Card, Empty, Spin, Table, Tag, Typography, type TableProps } from 'antd';
 
 import type { BusinessLine } from '../api/businessLines';
 import { listCustomers, type Customer } from '../api/customers';
-import { useAuth } from '../auth/AuthProvider';
 import { useBusinessLine } from '../business/BusinessLineProvider';
 import { CreateCustomerDrawer } from '../components/CreateCustomerDrawer';
-import { isUnauthorizedError } from '../lib/apiErrors';
 import { displayText, formatDateTime } from '../lib/format';
 
 const { Title, Text } = Typography;
@@ -62,8 +60,6 @@ export function CustomersPage() {
 }
 
 function CustomersList({ businessLine }: { businessLine: BusinessLine }) {
-  const navigate = useNavigate();
-  const { signOut } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -87,13 +83,8 @@ function CustomersList({ businessLine }: { businessLine: BusinessLine }) {
         setCustomers(response.customers);
         setTotal(response.total);
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (!active) {
-          return;
-        }
-        if (isUnauthorizedError(err)) {
-          signOut();
-          navigate('/login', { replace: true });
           return;
         }
         setError('Unable to load customers right now. Please try again.');
@@ -107,7 +98,7 @@ function CustomersList({ businessLine }: { businessLine: BusinessLine }) {
     return () => {
       active = false;
     };
-  }, [businessLine.id, page, pageSize, reloadNonce, navigate, signOut]);
+  }, [businessLine.id, page, pageSize, reloadNonce]);
 
   const reload = () => setReloadNonce((value) => value + 1);
 

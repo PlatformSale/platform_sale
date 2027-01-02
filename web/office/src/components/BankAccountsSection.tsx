@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
 import { Alert, Button, Card, Empty, Popconfirm, Space, Table, Tag, Typography, type TableProps } from 'antd';
 
 import { ApiError } from '../api/client';
@@ -8,9 +7,7 @@ import {
   listBankAccounts,
   type BankAccount,
 } from '../api/customers';
-import { useAuth } from '../auth/AuthProvider';
 import { BankAccountModal } from './CreateBankAccountModal';
-import { isUnauthorizedError } from '../lib/apiErrors';
 import { displayText, formatDateTime } from '../lib/format';
 
 const { Title } = Typography;
@@ -21,8 +18,6 @@ const STATE_LABELS: Record<BankAccount['state'], string> = {
 };
 
 export function BankAccountsSection({ customerId, customerArchived = false }: { customerId: string; customerArchived?: boolean }) {
-  const navigate = useNavigate();
-  const { signOut } = useAuth();
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -44,13 +39,8 @@ export function BankAccountsSection({ customerId, customerArchived = false }: { 
         }
         setAccounts(response.bank_accounts);
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (!active) {
-          return;
-        }
-        if (isUnauthorizedError(err)) {
-          signOut();
-          navigate('/login', { replace: true });
           return;
         }
         setError('Unable to load bank accounts right now. Please try again.');
@@ -64,7 +54,7 @@ export function BankAccountsSection({ customerId, customerArchived = false }: { 
     return () => {
       active = false;
     };
-  }, [customerId, reloadNonce, navigate, signOut]);
+  }, [customerId, reloadNonce]);
 
   const reload = () => setReloadNonce((value) => value + 1);
 
@@ -94,12 +84,6 @@ export function BankAccountsSection({ customerId, customerArchived = false }: { 
         current.map((item) => (item.id === account.id ? response.bank_account : item)),
       );
     } catch (err) {
-      if (isUnauthorizedError(err)) {
-        signOut();
-        navigate('/login', { replace: true });
-        return;
-      }
-
       if (err instanceof ApiError && err.code === 'bank_account_state_conflict') {
         setActionError('The bank account state changed. The list has been reloaded.');
         reload();
