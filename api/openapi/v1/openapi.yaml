@@ -139,6 +139,80 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/ProblemDetails"
+    patch:
+      operationId: updateCustomer
+      summary: Update customer
+      description: Partially updates a customer. Omitted fields stay unchanged, while `null` or an empty string clears optional fields; an omitted `name` is preserved and `null` or an empty `name` re-derives it from the resulting details. Provide at most one of `company` or `individual`; when neither is provided the customer kind is detected from the stored record. Archived customers are read-only and return `409 archived`; a stale `expected_updated_at` returns `409 conflict`. Unknown request body fields are ignored.
+      tags:
+        - Customers
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Customer identifier.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCustomerRequest"
+      responses:
+        "200":
+          description: Customer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+        "400":
+          description: Invalid request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "401":
+          description: Missing or invalid API key
+          headers:
+            WWW-Authenticate:
+              description: Bearer challenge.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Insufficient scope
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "404":
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Archived customer, update conflict, or email/tax id already taken
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "422":
+          description: Invalid customer fields
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "500":
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
 components:
   securitySchemes:
     bearerAuth:
@@ -357,6 +431,56 @@ components:
           type: string
         middle_name:
           type: string
+        birth_date:
+          type: string
+          format: date
+          nullable: true
+    UpdateCustomerRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        tax_id:
+          type: string
+          nullable: true
+        expected_updated_at:
+          type: string
+          format: date-time
+        company:
+          $ref: "#/components/schemas/CompanyUpdateDetails"
+        individual:
+          $ref: "#/components/schemas/IndividualUpdateDetails"
+    CompanyUpdateDetails:
+      type: object
+      properties:
+        legal_name:
+          type: string
+          nullable: true
+        legal_name_short:
+          type: string
+          nullable: true
+        registration_number:
+          type: string
+          nullable: true
+        country_code:
+          type: string
+          nullable: true
+    IndividualUpdateDetails:
+      type: object
+      properties:
+        first_name:
+          type: string
+          nullable: true
+        last_name:
+          type: string
+          nullable: true
+        middle_name:
+          type: string
+          nullable: true
         birth_date:
           type: string
           format: date

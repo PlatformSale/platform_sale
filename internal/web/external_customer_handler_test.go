@@ -49,6 +49,14 @@ type fakeExternalCustomerService struct {
 	lastActor      audit.Actor
 	lastCompany    *customer.CreateCompanyInput
 	lastIndividual *customer.CreateIndividualInput
+
+	updateErr            error
+	updateCalls          int
+	lastUpdateID         uuid.UUID
+	lastUpdateCompanyID  uuid.UUID
+	lastUpdateActor      audit.Actor
+	lastUpdateCompany    *customer.UpdateCompanyInput
+	lastUpdateIndividual *customer.UpdateIndividualInput
 }
 
 func (s *fakeExternalCustomerService) GetByID(_ context.Context, id uuid.UUID, scope access.Scope) (*customer.Customer, error) {
@@ -128,6 +136,62 @@ func (s *fakeExternalCustomerService) CreateIndividual(_ context.Context, actor 
 	}, nil
 }
 
+func (s *fakeExternalCustomerService) UpdateCompany(_ context.Context, actor audit.Actor, id, companyID uuid.UUID, input customer.UpdateCompanyInput) (*customer.Customer, error) {
+	s.updateCalls++
+	s.lastUpdateID = id
+	s.lastUpdateCompanyID = companyID
+	s.lastUpdateActor = actor
+	s.lastUpdateCompany = &input
+	if s.updateErr != nil {
+		return nil, s.updateErr
+	}
+
+	existing, ok := s.customers[id]
+	if !ok || existing.CompanyID != companyID {
+		return nil, customer.ErrNotFound
+	}
+
+	updated := *existing
+	if existing.Company != nil {
+		details := *existing.Company
+		updated.Company = &details
+	}
+	if err := updated.ApplyCompanyUpdate(input, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)); err != nil {
+		return nil, err
+	}
+	s.customers[id] = &updated
+
+	return &updated, nil
+}
+
+func (s *fakeExternalCustomerService) UpdateIndividual(_ context.Context, actor audit.Actor, id, companyID uuid.UUID, input customer.UpdateIndividualInput) (*customer.Customer, error) {
+	s.updateCalls++
+	s.lastUpdateID = id
+	s.lastUpdateCompanyID = companyID
+	s.lastUpdateActor = actor
+	s.lastUpdateIndividual = &input
+	if s.updateErr != nil {
+		return nil, s.updateErr
+	}
+
+	existing, ok := s.customers[id]
+	if !ok || existing.CompanyID != companyID {
+		return nil, customer.ErrNotFound
+	}
+
+	updated := *existing
+	if existing.Individual != nil {
+		details := *existing.Individual
+		updated.Individual = &details
+	}
+	if err := updated.ApplyIndividualUpdate(input, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)); err != nil {
+		return nil, err
+	}
+	s.customers[id] = &updated
+
+	return &updated, nil
+}
+
 func newExternalCustomerTestEnv(t *testing.T, spec externalTestKeySpec) *externalCustomerTestEnv {
 	t.Helper()
 
@@ -201,6 +265,27 @@ func (e *externalCustomerTestEnv) doPost(t *testing.T, path, authHeader, body st
 	rec := httptest.NewRecorder()
 	e.engine.ServeHTTP(rec, req)
 	return rec
+}
+
+func (e *externalCustomerTestEnv) doPatch(t *testing.T, path, authHeader, body string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequest(http.MethodPatch, "http://acme.main-domain.com"+path, strings.NewReader(body))
+	req.Host = e.tenant.Domain
+	if authHeader != "" {
+		req.Header.Set("Authorization", authHeader)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	e.engine.ServeHTTP(rec, req)
+	return rec
+}
+
+func externalSampleActiveIndividualCustomer(companyID, businessLineID uuid.UUID) *customer.Customer {
+	sample := externalSampleIndividualCustomer(companyID, businessLineID)
+	sample.State = customer.StateActive
+	return sample
 }
 
 func externalSampleCompanyCustomer(companyID, businessLineID uuid.UUID) *customer.Customer {
@@ -883,6 +968,425 @@ func TestExternalCustomerCreate(t *testing.T) {
 
 		requireProblem(t, rec, http.StatusInternalServerError, "internal_error", "/api/external/v1/customers")
 		assert.Equal(t, 1, env.service.createCalls)
+	})
+}
+
+func TestExternalCustomerUpdate(t *testing.T) {
+	t.Parallel()
+
+	const validKeyAuth = "Bearer ps_live_0123456789abcdef_secret"
+
+	writeKey := func(t *testing.T) *externalCustomerTestEnv {
+		return newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+	}
+	customerPath := func(id uuid.UUID) string {
+		return "/api/external/v1/customers/" + id.String()
+	}
+
+	t.Run("updates company top-level fields without details object", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"name":"Acme Holding","email":"new@acme.test"}`)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		assert.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+		assert.Equal(t, 1, env.service.updateCalls)
+		assert.Equal(t, existing.ID, env.service.lastUpdateID)
+		assert.Equal(t, env.tenant.ID, env.service.lastUpdateCompanyID)
+		assert.Equal(t, audit.APIKeyActor(env.auth.key.ID), env.service.lastUpdateActor)
+		require.NotNil(t, env.service.lastUpdateCompany)
+		require.NotNil(t, env.service.lastUpdateCompany.Name)
+		assert.Equal(t, "Acme Holding", *env.service.lastUpdateCompany.Name)
+		require.NotNil(t, env.service.lastUpdateCompany.Email)
+		assert.Equal(t, "new@acme.test", *env.service.lastUpdateCompany.Email)
+		assert.Nil(t, env.service.lastUpdateCompany.TaxID)
+		assert.Nil(t, env.service.lastUpdateCompany.ExpectedUpdatedAt)
+
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+		_, hasWrapper := raw["customer"]
+		assert.False(t, hasWrapper)
+		assert.Equal(t, existing.ID.String(), raw["id"])
+		assert.Equal(t, "Acme Holding", raw["name"])
+		assert.Equal(t, "new@acme.test", raw["email"])
+		assert.Equal(t, "7701234567", raw["tax_id"])
+	})
+
+	t.Run("updates company details, clears optional fields and re-derives name", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{
+			"name":"",
+			"email":null,
+			"tax_id":"",
+			"company":{"legal_name":"New Legal","legal_name_short":null}
+		}`)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotNil(t, env.service.lastUpdateCompany)
+		require.NotNil(t, env.service.lastUpdateCompany.Name)
+		assert.Equal(t, "", *env.service.lastUpdateCompany.Name)
+		require.NotNil(t, env.service.lastUpdateCompany.Email)
+		assert.Equal(t, "", *env.service.lastUpdateCompany.Email)
+		require.NotNil(t, env.service.lastUpdateCompany.TaxID)
+		assert.Equal(t, "", *env.service.lastUpdateCompany.TaxID)
+		require.NotNil(t, env.service.lastUpdateCompany.LegalName)
+		assert.Equal(t, "New Legal", *env.service.lastUpdateCompany.LegalName)
+		require.NotNil(t, env.service.lastUpdateCompany.LegalNameShort)
+		assert.Equal(t, "", *env.service.lastUpdateCompany.LegalNameShort)
+
+		var updated map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+		assert.Equal(t, "New Legal", updated["name"])
+		assert.Equal(t, "", updated["email"])
+		assert.Equal(t, "", updated["tax_id"])
+		company := updated["company"].(map[string]any)
+		assert.Equal(t, "New Legal", company["legal_name"])
+		assert.Equal(t, "", company["legal_name_short"])
+	})
+
+	t.Run("updates individual details and clears birth date", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleActiveIndividualCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{
+			"name":"",
+			"individual":{"first_name":"Janet","last_name":"Doe","middle_name":null,"birth_date":""}
+		}`)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotNil(t, env.service.lastUpdateIndividual)
+		assert.Nil(t, env.service.lastUpdateCompany)
+		require.NotNil(t, env.service.lastUpdateIndividual.BirthDate)
+		assert.True(t, env.service.lastUpdateIndividual.BirthDate.IsZero())
+		require.NotNil(t, env.service.lastUpdateIndividual.FirstName)
+		assert.Equal(t, "Janet", *env.service.lastUpdateIndividual.FirstName)
+		require.NotNil(t, env.service.lastUpdateIndividual.MiddleName)
+		assert.Equal(t, "", *env.service.lastUpdateIndividual.MiddleName)
+		assert.Equal(t, audit.APIKeyActor(env.auth.key.ID), env.service.lastUpdateActor)
+
+		var updated map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+		assert.Equal(t, "Janet Doe", updated["name"])
+		assert.Equal(t, "jane@acme.test", updated["email"])
+		individual := updated["individual"].(map[string]any)
+		assert.Equal(t, "Janet", individual["first_name"])
+		assert.Nil(t, individual["birth_date"])
+	})
+
+	t.Run("dispatches by fetched kind when only individual details are provided", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleActiveIndividualCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"individual":{"middle_name":"B"}}`)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, 1, env.service.updateCalls)
+		require.NotNil(t, env.service.lastUpdateIndividual)
+		assert.Nil(t, env.service.lastUpdateCompany)
+	})
+
+	t.Run("forwards expected_updated_at", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"email":"new@acme.test","expected_updated_at":"2026-12-28T12:00:00Z"}`)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotNil(t, env.service.lastUpdateCompany)
+		require.NotNil(t, env.service.lastUpdateCompany.ExpectedUpdatedAt)
+		assert.Equal(t, time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), *env.service.lastUpdateCompany.ExpectedUpdatedAt)
+	})
+
+	t.Run("stale expected_updated_at returns conflict", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+		env.service.updateErr = customer.ErrUpdateConflict
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"email":"new@acme.test","expected_updated_at":"2026-12-20T00:00:00Z"}`)
+
+		requireProblem(t, rec, http.StatusConflict, "conflict", customerPath(existing.ID))
+		assert.Equal(t, 1, env.service.updateCalls)
+	})
+
+	t.Run("archived customer returns archived", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		existing.State = customer.StateArchived
+		env.service.customers[existing.ID] = existing
+		env.service.updateErr = customer.ErrArchived
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"email":"new@acme.test"}`)
+
+		requireProblem(t, rec, http.StatusConflict, "archived", customerPath(existing.ID))
+		assert.Equal(t, 1, env.service.updateCalls)
+	})
+
+	t.Run("kind mismatch returns invalid_kind", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"individual":{"first_name":"Jane"}}`)
+
+		requireProblem(t, rec, http.StatusUnprocessableEntity, "invalid_kind", customerPath(existing.ID))
+		assert.Equal(t, 1, env.service.updateCalls)
+	})
+
+	t.Run("both detail objects return invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"company":{"legal_name":"Acme"},"individual":{"first_name":"Jane","last_name":"Doe"}}`)
+
+		requireProblem(t, rec, http.StatusBadRequest, "invalid_request", customerPath(existing.ID))
+		assert.Equal(t, 0, env.service.getCalls)
+		assert.Equal(t, 0, env.service.updateCalls)
+	})
+
+	t.Run("malformed id returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+
+		rec := env.doPatch(t, "/api/external/v1/customers/not-a-uuid", validKeyAuth, `{}`)
+
+		body := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers/not-a-uuid")
+		require.Len(t, body.Errors, 1)
+		assert.Equal(t, "id", body.Errors[0].Parameter)
+		assert.Equal(t, 0, env.service.getCalls)
+	})
+
+	t.Run("malformed json returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{not json`)
+
+		body := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", customerPath(existing.ID))
+		require.Len(t, body.Errors, 1)
+		assert.Equal(t, "invalid_request", body.Errors[0].Code)
+		assert.Equal(t, 0, env.service.getCalls)
+	})
+
+	t.Run("invalid expected_updated_at returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []string{"not-a-timestamp", "0001-01-01T00:00:00Z"}
+		for _, raw := range cases {
+			t.Run(raw, func(t *testing.T) {
+				t.Parallel()
+
+				env := writeKey(t)
+				existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+				env.service.customers[existing.ID] = existing
+
+				rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"expected_updated_at":"`+raw+`"}`)
+
+				body := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", customerPath(existing.ID))
+				require.Len(t, body.Errors, 1)
+				assert.Equal(t, "expected_updated_at", body.Errors[0].Parameter)
+				assert.Equal(t, 0, env.service.getCalls)
+			})
+		}
+	})
+
+	t.Run("invalid birth_date returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleActiveIndividualCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"individual":{"birth_date":"31-01-1990"}}`)
+
+		body := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", customerPath(existing.ID))
+		require.Len(t, body.Errors, 1)
+		assert.Equal(t, "birth_date", body.Errors[0].Parameter)
+		assert.Equal(t, 0, env.service.getCalls)
+	})
+
+	t.Run("unknown id returns not_found", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		id := uuid.New()
+
+		rec := env.doPatch(t, customerPath(id), validKeyAuth, `{"email":"new@acme.test"}`)
+
+		requireProblem(t, rec, http.StatusNotFound, "not_found", customerPath(id))
+		assert.Equal(t, 1, env.service.getCalls)
+		assert.Equal(t, 0, env.service.updateCalls)
+	})
+
+	t.Run("cross-company customer returns not_found", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(uuid.New(), uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"email":"new@acme.test"}`)
+
+		requireProblem(t, rec, http.StatusNotFound, "not_found", customerPath(existing.ID))
+		assert.Equal(t, 0, env.service.updateCalls)
+	})
+
+	t.Run("line-scoped key updates own line", func(t *testing.T) {
+		t.Parallel()
+
+		lineID := uuid.New()
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{
+			scopes:         []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite},
+			businessLineID: &lineID,
+		})
+		existing := externalSampleCompanyCustomer(env.tenant.ID, lineID)
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"email":"new@acme.test"}`)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID, BusinessLineID: &lineID}, env.service.lastScope)
+		assert.Equal(t, env.tenant.ID, env.service.lastUpdateCompanyID)
+		assert.Equal(t, 1, env.service.updateCalls)
+	})
+
+	t.Run("line-scoped key cannot update another line", func(t *testing.T) {
+		t.Parallel()
+
+		lineID := uuid.New()
+		otherLineID := uuid.New()
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{
+			scopes:         []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite},
+			businessLineID: &lineID,
+		})
+		existing := externalSampleCompanyCustomer(env.tenant.ID, otherLineID)
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"email":"new@acme.test"}`)
+
+		requireProblem(t, rec, http.StatusNotFound, "not_found", customerPath(existing.ID))
+		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID, BusinessLineID: &lineID}, env.service.lastScope)
+		assert.Equal(t, 0, env.service.updateCalls)
+	})
+
+	t.Run("missing customers:write scope returns forbidden", func(t *testing.T) {
+		t.Parallel()
+
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"email":"new@acme.test"}`)
+
+		requireProblem(t, rec, http.StatusForbidden, "insufficient_scope", customerPath(existing.ID))
+		assert.Equal(t, 0, env.service.getCalls)
+		assert.Equal(t, 0, env.service.updateCalls)
+	})
+
+	t.Run("missing authorization returns unauthorized", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), "", `{"email":"new@acme.test"}`)
+
+		requireProblem(t, rec, http.StatusUnauthorized, "unauthorized", customerPath(existing.ID))
+		assert.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"))
+		assert.Equal(t, 0, env.service.getCalls)
+	})
+
+	t.Run("unknown fields are ignored", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(t)
+		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+		env.service.customers[existing.ID] = existing
+
+		rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{
+			"unknown":"ignored",
+			"email":"new@acme.test",
+			"company":{"legal_name":"Acme LLC","unknown_detail":"ignored"}
+		}`)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotNil(t, env.service.lastUpdateCompany)
+		require.NotNil(t, env.service.lastUpdateCompany.Email)
+		assert.Equal(t, "new@acme.test", *env.service.lastUpdateCompany.Email)
+		require.NotNil(t, env.service.lastUpdateCompany.LegalName)
+		assert.Equal(t, "Acme LLC", *env.service.lastUpdateCompany.LegalName)
+	})
+
+	t.Run("update error mapping", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name   string
+			err    error
+			status int
+			code   string
+		}{
+			{name: "not found", err: customer.ErrNotFound, status: http.StatusNotFound, code: "not_found"},
+			{name: "archived", err: customer.ErrArchived, status: http.StatusConflict, code: "archived"},
+			{name: "conflict", err: customer.ErrUpdateConflict, status: http.StatusConflict, code: "conflict"},
+			{name: "email taken", err: customer.ErrEmailTaken, status: http.StatusConflict, code: "email_taken"},
+			{name: "tax id taken", err: customer.ErrTaxIDTaken, status: http.StatusConflict, code: "tax_id_taken"},
+			{name: "invalid name", err: customer.ErrInvalidName, status: http.StatusUnprocessableEntity, code: "invalid_name"},
+			{name: "invalid email", err: customer.ErrInvalidEmail, status: http.StatusUnprocessableEntity, code: "invalid_email"},
+			{name: "invalid tax id", err: customer.ErrInvalidTaxID, status: http.StatusUnprocessableEntity, code: "invalid_tax_id"},
+			{name: "invalid country code", err: customer.ErrInvalidCountryCode, status: http.StatusUnprocessableEntity, code: "invalid_country_code"},
+			{name: "invalid kind", err: customer.ErrInvalidKind, status: http.StatusUnprocessableEntity, code: "invalid_kind"},
+			{name: "internal", err: errors.New("db down"), status: http.StatusInternalServerError, code: "internal_error"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				env := writeKey(t)
+				existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
+				env.service.customers[existing.ID] = existing
+				env.service.updateErr = tc.err
+
+				rec := env.doPatch(t, customerPath(existing.ID), validKeyAuth, `{"email":"new@acme.test"}`)
+
+				requireProblem(t, rec, tc.status, tc.code, customerPath(existing.ID))
+				assert.Equal(t, 1, env.service.updateCalls)
+			})
+		}
 	})
 }
 
