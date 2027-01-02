@@ -36,7 +36,7 @@
   function showWarning() {
     showMessage(
       'openapi-live-key-warning',
-      'Try it out uses real ps_live_* API keys. Use a dedicated key with the customers:read scope and a short expiry.',
+      'Try it out uses real ps_live_* API keys. Use dedicated keys: customers:read for reads, customers:write for creating customers, with a short expiry.',
       '#fff8e1',
       '#f0c36d'
     );

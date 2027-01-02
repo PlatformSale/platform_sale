@@ -192,7 +192,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create api key handler: %w", err)
 	}
-	externalCustomerHandler, err := web.NewExternalCustomerHandler(customerService, problemWriter)
+	apiKeyMiddleware := web.NewAPIKeyMiddleware(apiKeyService, problemWriter)
+	externalCustomerHandler, err := web.NewExternalCustomerHandler(customerService, apiKeyMiddleware, problemWriter)
 	if err != nil {
 		return fmt.Errorf("create external customer handler: %w", err)
 	}
@@ -246,9 +247,8 @@ func run() error {
 		return fmt.Errorf("register audit routes: %w", err)
 	}
 
-	apiKeyMiddleware := web.NewAPIKeyMiddleware(apiKeyService, problemWriter)
 	external := api.Group("/external")
-	v1 := external.Group("/v1", apiKeyMiddleware.Require(apikey.ScopeCustomersRead))
+	v1 := external.Group("/v1")
 	if err := externalCustomerHandler.RegisterRoutes(v1); err != nil {
 		return fmt.Errorf("register external customer routes: %w", err)
 	}

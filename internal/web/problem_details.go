@@ -59,6 +59,22 @@ func defaultProblemDetail(status int, code string) string {
 		return "The request is invalid."
 	case "internal_error":
 		return "An unexpected error occurred."
+	case "email_taken":
+		return "The email is already in use."
+	case "tax_id_taken":
+		return "The tax id is already in use."
+	case "invalid_name":
+		return "The name is invalid."
+	case "invalid_email":
+		return "The email is invalid."
+	case "invalid_tax_id":
+		return "The tax id is invalid."
+	case "invalid_country_code":
+		return "The country code is invalid."
+	case "invalid_kind":
+		return "The customer kind is invalid."
+	case "invalid_business_line_id":
+		return "The business line is invalid."
 	default:
 		return http.StatusText(status)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PlatformSale/platform_sale/internal/apikey"
+	"github.com/PlatformSale/platform_sale/internal/audit"
 	"github.com/PlatformSale/platform_sale/internal/company"
 	"github.com/PlatformSale/platform_sale/internal/customer"
 	"github.com/PlatformSale/platform_sale/internal/platform/access"
@@ -27,30 +29,37 @@ type externalTestKeySpec struct {
 }
 
 type externalCustomerTestEnv struct {
-	engine *gin.Engine
-	reader *fakeCustomerReader
-	auth   *fakeAPIKeyAuthenticator
-	tenant *company.Company
-	writer *web.ProblemWriter
+	engine  *gin.Engine
+	service *fakeExternalCustomerService
+	auth    *fakeAPIKeyAuthenticator
+	tenant  *company.Company
+	writer  *web.ProblemWriter
 }
 
-type fakeCustomerReader struct {
+type fakeExternalCustomerService struct {
 	customers map[uuid.UUID]*customer.Customer
 	err       error
-	calls     int
+	createErr error
+
+	getCalls  int
 	lastID    uuid.UUID
 	lastScope access.Scope
+
+	createCalls    int
+	lastActor      audit.Actor
+	lastCompany    *customer.CreateCompanyInput
+	lastIndividual *customer.CreateIndividualInput
 }
 
-func (r *fakeCustomerReader) GetByID(_ context.Context, id uuid.UUID, scope access.Scope) (*customer.Customer, error) {
-	r.calls++
-	r.lastID = id
-	r.lastScope = scope
-	if r.err != nil {
-		return nil, r.err
+func (s *fakeExternalCustomerService) GetByID(_ context.Context, id uuid.UUID, scope access.Scope) (*customer.Customer, error) {
+	s.getCalls++
+	s.lastID = id
+	s.lastScope = scope
+	if s.err != nil {
+		return nil, s.err
 	}
 
-	found, ok := r.customers[id]
+	found, ok := s.customers[id]
 	if !ok || found.CompanyID != scope.CompanyID {
 		return nil, customer.ErrNotFound
 	}
@@ -61,7 +70,65 @@ func (r *fakeCustomerReader) GetByID(_ context.Context, id uuid.UUID, scope acce
 	return found, nil
 }
 
-func newExternalCustomerTestEnv(t *testing.T, requiredScope string, spec externalTestKeySpec) *externalCustomerTestEnv {
+func (s *fakeExternalCustomerService) CreateCompany(_ context.Context, actor audit.Actor, input customer.CreateCompanyInput) (*customer.Customer, error) {
+	s.createCalls++
+	s.lastActor = actor
+	s.lastCompany = &input
+	if s.createErr != nil {
+		return nil, s.createErr
+	}
+
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	return &customer.Customer{
+		ID:             uuid.New(),
+		CompanyID:      input.CompanyID,
+		BusinessLineID: input.BusinessLineID,
+		Kind:           customer.KindCompany,
+		Name:           input.Name,
+		Email:          input.Email,
+		TaxID:          input.TaxID,
+		State:          customer.StateActive,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Company: &customer.CompanyDetails{
+			LegalName:          input.LegalName,
+			LegalNameShort:     input.LegalNameShort,
+			RegistrationNumber: input.RegistrationNumber,
+			CountryCode:        input.CountryCode,
+		},
+	}, nil
+}
+
+func (s *fakeExternalCustomerService) CreateIndividual(_ context.Context, actor audit.Actor, input customer.CreateIndividualInput) (*customer.Customer, error) {
+	s.createCalls++
+	s.lastActor = actor
+	s.lastIndividual = &input
+	if s.createErr != nil {
+		return nil, s.createErr
+	}
+
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	return &customer.Customer{
+		ID:             uuid.New(),
+		CompanyID:      input.CompanyID,
+		BusinessLineID: input.BusinessLineID,
+		Kind:           customer.KindIndividual,
+		Name:           input.Name,
+		Email:          input.Email,
+		TaxID:          input.TaxID,
+		State:          customer.StateActive,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Individual: &customer.IndividualDetails{
+			FirstName:  input.FirstName,
+			LastName:   input.LastName,
+			MiddleName: input.MiddleName,
+			BirthDate:  input.BirthDate,
+		},
+	}, nil
+}
+
+func newExternalCustomerTestEnv(t *testing.T, spec externalTestKeySpec) *externalCustomerTestEnv {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
@@ -69,7 +136,7 @@ func newExternalCustomerTestEnv(t *testing.T, requiredScope string, spec externa
 	tenant := &company.Company{ID: uuid.New(), Domain: "acme.main-domain.com", State: company.StateActive}
 	resolver := &fakeTenantResolver{companies: map[string]*company.Company{tenant.Domain: tenant}}
 	writer := testProblemWriter()
-	reader := &fakeCustomerReader{customers: map[uuid.UUID]*customer.Customer{}}
+	service := &fakeExternalCustomerService{customers: map[uuid.UUID]*customer.Customer{}}
 
 	var businessLineID *uuid.UUID
 	if spec.businessLineID != nil {
@@ -86,21 +153,21 @@ func newExternalCustomerTestEnv(t *testing.T, requiredScope string, spec externa
 	}
 	auth := &fakeAPIKeyAuthenticator{key: key}
 
-	handler, err := web.NewExternalCustomerHandler(reader, writer)
+	handler, err := web.NewExternalCustomerHandler(service, web.NewAPIKeyMiddleware(auth, writer), writer)
 	require.NoError(t, err)
 
 	engine := gin.New()
 	engine.Use(web.RequestIDMiddleware())
 	engine.Use(web.TenantMiddleware(resolver, writer))
-	v1 := engine.Group("/api/external/v1", web.NewAPIKeyMiddleware(auth, writer).Require(requiredScope))
+	v1 := engine.Group("/api/external/v1")
 	require.NoError(t, handler.RegisterRoutes(v1))
 
 	return &externalCustomerTestEnv{
-		engine: engine,
-		reader: reader,
-		auth:   auth,
-		tenant: tenant,
-		writer: writer,
+		engine:  engine,
+		service: service,
+		auth:    auth,
+		tenant:  tenant,
+		writer:  writer,
 	}
 }
 
@@ -115,6 +182,21 @@ func (e *externalCustomerTestEnv) do(t *testing.T, path, authHeader, requestID s
 	if requestID != "" {
 		req.Header.Set("X-Request-ID", requestID)
 	}
+
+	rec := httptest.NewRecorder()
+	e.engine.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *externalCustomerTestEnv) doPost(t *testing.T, path, authHeader, body string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequest(http.MethodPost, "http://acme.main-domain.com"+path, strings.NewReader(body))
+	req.Host = e.tenant.Domain
+	if authHeader != "" {
+		req.Header.Set("Authorization", authHeader)
+	}
+	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
 	e.engine.ServeHTTP(rec, req)
@@ -168,21 +250,25 @@ func externalSampleIndividualCustomer(companyID, businessLineID uuid.UUID) *cust
 func TestExternalCustomerHandler(t *testing.T) {
 	t.Parallel()
 
+	readKey := func(env *externalCustomerTestEnv) string {
+		return "Bearer ps_live_0123456789abcdef_secret"
+	}
+
 	t.Run("happy path returns direct object", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
-		env.reader.customers[existing.ID] = existing
+		env.service.customers[existing.ID] = existing
 
-		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), "Bearer ps_live_0123456789abcdef_secret", "0123456789abcdef0123456789abcdef")
+		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), readKey(env), "0123456789abcdef0123456789abcdef")
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, "0123456789abcdef0123456789abcdef", rec.Header().Get("X-Request-ID"))
 		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 		assert.Contains(t, rec.Header().Get("Content-Type"), "application/json")
-		assert.Equal(t, existing.ID, env.reader.lastID)
-		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID}, env.reader.lastScope)
+		assert.Equal(t, existing.ID, env.service.lastID)
+		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID}, env.service.lastScope)
 
 		var raw map[string]any
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
@@ -211,11 +297,11 @@ func TestExternalCustomerHandler(t *testing.T) {
 	t.Run("archived individual customer", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 		existing := externalSampleIndividualCustomer(env.tenant.ID, uuid.New())
-		env.reader.customers[existing.ID] = existing
+		env.service.customers[existing.ID] = existing
 
-		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), "Bearer ps_live_0123456789abcdef_secret", "")
+		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), readKey(env), "")
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.NotEmpty(t, rec.Header().Get("X-Request-ID"))
@@ -241,56 +327,56 @@ func TestExternalCustomerHandler(t *testing.T) {
 	t.Run("malformed id returns invalid_request", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 
-		rec := env.do(t, "/api/external/v1/customers/not-a-uuid", "Bearer ps_live_0123456789abcdef_secret", "")
+		rec := env.do(t, "/api/external/v1/customers/not-a-uuid", readKey(env), "")
 
 		body := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers/not-a-uuid")
 		require.Len(t, body.Errors, 1)
 		assert.Equal(t, "id", body.Errors[0].Parameter)
-		assert.Equal(t, 0, env.reader.calls)
+		assert.Equal(t, 0, env.service.getCalls)
 	})
 
 	t.Run("unknown id returns not_found", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 		id := uuid.New()
 
-		rec := env.do(t, "/api/external/v1/customers/"+id.String(), "Bearer ps_live_0123456789abcdef_secret", "")
+		rec := env.do(t, "/api/external/v1/customers/"+id.String(), readKey(env), "")
 
 		requireProblem(t, rec, http.StatusNotFound, "not_found", "/api/external/v1/customers/"+id.String())
-		assert.Equal(t, 1, env.reader.calls)
+		assert.Equal(t, 1, env.service.getCalls)
 	})
 
 	t.Run("cross-company customer returns not_found", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 		existing := externalSampleCompanyCustomer(uuid.New(), uuid.New())
-		env.reader.customers[existing.ID] = existing
+		env.service.customers[existing.ID] = existing
 
-		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), "Bearer ps_live_0123456789abcdef_secret", "")
+		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), readKey(env), "")
 
 		requireProblem(t, rec, http.StatusNotFound, "not_found", "/api/external/v1/customers/"+existing.ID.String())
-		assert.Equal(t, env.tenant.ID, env.reader.lastScope.CompanyID)
+		assert.Equal(t, env.tenant.ID, env.service.lastScope.CompanyID)
 	})
 
 	t.Run("line-scoped key accesses own line", func(t *testing.T) {
 		t.Parallel()
 
 		lineID := uuid.New()
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{
 			scopes:         []string{apikey.ScopeCustomersRead},
 			businessLineID: &lineID,
 		})
 		existing := externalSampleCompanyCustomer(env.tenant.ID, lineID)
-		env.reader.customers[existing.ID] = existing
+		env.service.customers[existing.ID] = existing
 
-		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), "Bearer ps_live_0123456789abcdef_secret", "")
+		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), readKey(env), "")
 
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID, BusinessLineID: &lineID}, env.reader.lastScope)
+		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID, BusinessLineID: &lineID}, env.service.lastScope)
 	})
 
 	t.Run("line-scoped key cannot access another line", func(t *testing.T) {
@@ -298,55 +384,505 @@ func TestExternalCustomerHandler(t *testing.T) {
 
 		lineID := uuid.New()
 		otherLineID := uuid.New()
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{
 			scopes:         []string{apikey.ScopeCustomersRead},
 			businessLineID: &lineID,
 		})
 		existing := externalSampleCompanyCustomer(env.tenant.ID, otherLineID)
-		env.reader.customers[existing.ID] = existing
+		env.service.customers[existing.ID] = existing
 
-		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), "Bearer ps_live_0123456789abcdef_secret", "")
+		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), readKey(env), "")
 
 		requireProblem(t, rec, http.StatusNotFound, "not_found", "/api/external/v1/customers/"+existing.ID.String())
-		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID, BusinessLineID: &lineID}, env.reader.lastScope)
+		assert.Equal(t, access.Scope{CompanyID: env.tenant.ID, BusinessLineID: &lineID}, env.service.lastScope)
 	})
 
 	t.Run("missing authorization returns unauthorized", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 		id := uuid.New()
 
 		rec := env.do(t, "/api/external/v1/customers/"+id.String(), "", "")
 
 		requireProblem(t, rec, http.StatusUnauthorized, "unauthorized", "/api/external/v1/customers/"+id.String())
 		assert.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"))
-		assert.Equal(t, 0, env.reader.calls)
+		assert.Equal(t, 0, env.service.getCalls)
 	})
 
 	t.Run("insufficient scope returns forbidden", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersWrite}})
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersWrite}})
 		id := uuid.New()
 
-		rec := env.do(t, "/api/external/v1/customers/"+id.String(), "Bearer ps_live_0123456789abcdef_secret", "")
+		rec := env.do(t, "/api/external/v1/customers/"+id.String(), readKey(env), "")
 
 		requireProblem(t, rec, http.StatusForbidden, "insufficient_scope", "/api/external/v1/customers/"+id.String())
 		assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
-		assert.Equal(t, 0, env.reader.calls)
+		assert.Equal(t, 0, env.service.getCalls)
 	})
 
 	t.Run("reader error returns internal_error", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
-		env.reader.err = errors.New("db down")
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		env.service.err = errors.New("db down")
 		id := uuid.New()
 
-		rec := env.do(t, "/api/external/v1/customers/"+id.String(), "Bearer ps_live_0123456789abcdef_secret", "")
+		rec := env.do(t, "/api/external/v1/customers/"+id.String(), readKey(env), "")
 
 		requireProblem(t, rec, http.StatusInternalServerError, "internal_error", "/api/external/v1/customers/"+id.String())
+	})
+}
+
+func TestExternalCustomerCreate(t *testing.T) {
+	t.Parallel()
+
+	const validKeyAuth = "Bearer ps_live_0123456789abcdef_secret"
+
+	newLineScopedEnv := func(t *testing.T) (*externalCustomerTestEnv, uuid.UUID) {
+		lineID := uuid.New()
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{
+			scopes:         []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite},
+			businessLineID: &lineID,
+		})
+		return env, lineID
+	}
+
+	writeKey := func(spec externalTestKeySpec) *externalCustomerTestEnv {
+		return newExternalCustomerTestEnv(t, spec)
+	}
+
+	t.Run("creates company customer", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		line := uuid.New()
+		body := `{
+			"business_line_id":"` + line.String() + `",
+			"kind":"company",
+			"name":"Acme LLC",
+			"email":"billing@acme.test",
+			"tax_id":"7701234567",
+			"company":{"legal_name":"Acme LLC","legal_name_short":"Acme","registration_number":"1234567890","country_code":"US"}
+		}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		assert.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+		assert.Equal(t, 1, env.service.createCalls)
+		require.NotNil(t, env.service.lastCompany)
+		assert.Equal(t, env.tenant.ID, env.service.lastCompany.CompanyID)
+		assert.Equal(t, line, env.service.lastCompany.BusinessLineID)
+		assert.Equal(t, "Acme LLC", env.service.lastCompany.Name)
+		assert.Equal(t, "billing@acme.test", env.service.lastCompany.Email)
+		assert.Equal(t, "7701234567", env.service.lastCompany.TaxID)
+		assert.Equal(t, "Acme", env.service.lastCompany.LegalNameShort)
+		assert.Equal(t, audit.APIKeyActor(env.auth.key.ID), env.service.lastActor)
+
+		var created map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+		assert.NotEmpty(t, created["id"])
+		assert.Equal(t, line.String(), created["business_line_id"])
+		assert.Equal(t, "company", created["kind"])
+		assert.Equal(t, "active", created["state"])
+		assert.Equal(t, "Acme LLC", created["name"])
+		assert.Equal(t, "billing@acme.test", created["email"])
+		assert.Equal(t, "7701234567", created["tax_id"])
+		_, hasWrapper := created["customer"]
+		assert.False(t, hasWrapper)
+
+		location := rec.Header().Get("Location")
+		assert.Equal(t, "/api/external/v1/customers/"+created["id"].(string), location)
+	})
+
+	t.Run("creates individual customer with birth date", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		line := uuid.New()
+		body := `{
+			"business_line_id":"` + line.String() + `",
+			"kind":"individual",
+			"email":"jane@acme.test",
+			"individual":{"first_name":"Jane","last_name":"Doe","middle_name":"A","birth_date":"1990-01-31"}
+		}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+		require.NotNil(t, env.service.lastIndividual)
+		assert.Equal(t, env.tenant.ID, env.service.lastIndividual.CompanyID)
+		assert.Equal(t, line, env.service.lastIndividual.BusinessLineID)
+		assert.Equal(t, "jane@acme.test", env.service.lastIndividual.Email)
+		assert.Equal(t, "Jane", env.service.lastIndividual.FirstName)
+		assert.Equal(t, "A", env.service.lastIndividual.MiddleName)
+		assert.Equal(t, time.Date(1990, 1, 31, 0, 0, 0, 0, time.UTC), env.service.lastIndividual.BirthDate)
+		assert.Equal(t, audit.APIKeyActor(env.auth.key.ID), env.service.lastActor)
+
+		var created map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+		assert.Equal(t, "individual", created["kind"])
+		individual := created["individual"].(map[string]any)
+		assert.Equal(t, "Jane", individual["first_name"])
+		assert.Equal(t, "1990-01-31", individual["birth_date"])
+	})
+
+	t.Run("creates individual customer without birth date", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		line := uuid.New()
+		body := `{
+			"business_line_id":"` + line.String() + `",
+			"kind":"individual",
+			"individual":{"first_name":"Jane","last_name":"Doe"}
+		}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+		require.NotNil(t, env.service.lastIndividual)
+		assert.True(t, env.service.lastIndividual.BirthDate.IsZero())
+
+		var created map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+		individual := created["individual"].(map[string]any)
+		assert.Nil(t, individual["birth_date"])
+	})
+
+	t.Run("ignores unknown fields and extra details branch", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		line := uuid.New()
+		body := `{
+			"business_line_id":"` + line.String() + `",
+			"kind":"company",
+			"unknown":"ignored",
+			"company":{"legal_name":"Acme LLC","unknown_detail":"ignored"},
+			"individual":{"first_name":"Ignored","last_name":"Ignored"}
+		}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+		require.NotNil(t, env.service.lastCompany)
+		assert.Equal(t, "Acme LLC", env.service.lastCompany.LegalName)
+		assert.Equal(t, 1, env.service.createCalls)
+	})
+
+	t.Run("line-scoped key must match business line", func(t *testing.T) {
+		t.Parallel()
+
+		env, lineID := newLineScopedEnv(t)
+		otherLine := uuid.New()
+		body := `{
+			"business_line_id":"` + otherLine.String() + `",
+			"kind":"company",
+			"company":{"legal_name":"Acme LLC"}
+		}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		requireProblem(t, rec, http.StatusForbidden, "insufficient_scope", "/api/external/v1/customers")
+		assert.Equal(t, 0, env.service.createCalls)
+		assert.Equal(t, lineID, *env.auth.key.BusinessLineID)
+	})
+
+	t.Run("line-scoped key creates in its own line", func(t *testing.T) {
+		t.Parallel()
+
+		env, lineID := newLineScopedEnv(t)
+		body := `{
+			"business_line_id":"` + lineID.String() + `",
+			"kind":"company",
+			"company":{"legal_name":"Acme LLC"}
+		}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+		require.NotNil(t, env.service.lastCompany)
+		assert.Equal(t, lineID, env.service.lastCompany.BusinessLineID)
+	})
+
+	t.Run("missing customers:write scope returns forbidden", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		requireProblem(t, rec, http.StatusForbidden, "insufficient_scope", "/api/external/v1/customers")
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("malformed json returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, `{not json`)
+
+		body := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers")
+		require.Len(t, body.Errors, 1)
+		assert.Equal(t, "invalid_request", body.Errors[0].Code)
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("missing kind returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		body := `{"business_line_id":"` + uuid.New().String() + `","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		bodyResp := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers")
+		require.Len(t, bodyResp.Errors, 1)
+		assert.Equal(t, "kind", bodyResp.Errors[0].Parameter)
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("missing company details returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company"}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		bodyResp := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers")
+		require.Len(t, bodyResp.Errors, 1)
+		assert.Equal(t, "company", bodyResp.Errors[0].Parameter)
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("missing individual details returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"individual"}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		bodyResp := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers")
+		require.Len(t, bodyResp.Errors, 1)
+		assert.Equal(t, "individual", bodyResp.Errors[0].Parameter)
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("missing required details fields return invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		line := uuid.New().String()
+		cases := []struct {
+			name      string
+			body      string
+			parameter string
+		}{
+			{
+				name:      "empty company legal_name",
+				body:      `{"business_line_id":"` + line + `","kind":"company","company":{}}`,
+				parameter: "company.legal_name",
+			},
+			{
+				name:      "blank company legal_name",
+				body:      `{"business_line_id":"` + line + `","kind":"company","company":{"legal_name":"   "}}`,
+				parameter: "company.legal_name",
+			},
+			{
+				name:      "empty individual first_name",
+				body:      `{"business_line_id":"` + line + `","kind":"individual","individual":{"last_name":"Doe"}}`,
+				parameter: "individual.first_name",
+			},
+			{
+				name:      "empty individual last_name",
+				body:      `{"business_line_id":"` + line + `","kind":"individual","individual":{"first_name":"Jane"}}`,
+				parameter: "individual.last_name",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+				rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, tc.body)
+
+				bodyResp := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers")
+				require.Len(t, bodyResp.Errors, 1)
+				assert.Equal(t, tc.parameter, bodyResp.Errors[0].Parameter)
+				assert.Equal(t, 0, env.service.createCalls)
+			})
+		}
+	})
+
+	t.Run("malformed birth date returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"individual","individual":{"first_name":"Jane","last_name":"Doe","birth_date":"31-01-1990"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		bodyResp := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers")
+		require.Len(t, bodyResp.Errors, 1)
+		assert.Equal(t, "birth_date", bodyResp.Errors[0].Parameter)
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("empty business_line_id returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		body := `{"business_line_id":"","kind":"company","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		bodyResp := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers")
+		require.Len(t, bodyResp.Errors, 1)
+		assert.Equal(t, "business_line_id", bodyResp.Errors[0].Parameter)
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("bad business_line_id returns invalid_request", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		body := `{"business_line_id":"bad","kind":"company","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		bodyResp := requireProblem(t, rec, http.StatusBadRequest, "invalid_request", "/api/external/v1/customers")
+		require.Len(t, bodyResp.Errors, 1)
+		assert.Equal(t, "business_line_id", bodyResp.Errors[0].Parameter)
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("missing authorization returns unauthorized", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", "", body)
+
+		requireProblem(t, rec, http.StatusUnauthorized, "unauthorized", "/api/external/v1/customers")
+		assert.Equal(t, "Bearer", rec.Header().Get("WWW-Authenticate"))
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("unknown kind returns invalid_kind", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"other","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		requireProblem(t, rec, http.StatusUnprocessableEntity, "invalid_kind", "/api/external/v1/customers")
+		assert.Equal(t, 0, env.service.createCalls)
+	})
+
+	t.Run("email taken returns 409", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		env.service.createErr = customer.ErrEmailTaken
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company","email":"billing@acme.test","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		requireProblem(t, rec, http.StatusConflict, "email_taken", "/api/external/v1/customers")
+		assert.Equal(t, 1, env.service.createCalls)
+	})
+
+	t.Run("tax id taken returns 409", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		env.service.createErr = customer.ErrTaxIDTaken
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company","tax_id":"7701234567","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		requireProblem(t, rec, http.StatusConflict, "tax_id_taken", "/api/external/v1/customers")
+		assert.Equal(t, 1, env.service.createCalls)
+	})
+
+	t.Run("invalid business line returns 422", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		env.service.createErr = customer.ErrInvalidBusinessLineID
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		requireProblem(t, rec, http.StatusUnprocessableEntity, "invalid_business_line_id", "/api/external/v1/customers")
+		assert.Equal(t, 1, env.service.createCalls)
+	})
+
+	t.Run("invalid name returns 422", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		env.service.createErr = customer.ErrInvalidName
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		requireProblem(t, rec, http.StatusUnprocessableEntity, "invalid_name", "/api/external/v1/customers")
+		assert.Equal(t, 1, env.service.createCalls)
+	})
+
+	t.Run("domain errors map to 422", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name string
+			err  error
+			code string
+		}{
+			{name: "invalid email", err: customer.ErrInvalidEmail, code: "invalid_email"},
+			{name: "invalid tax id", err: customer.ErrInvalidTaxID, code: "invalid_tax_id"},
+			{name: "invalid country code", err: customer.ErrInvalidCountryCode, code: "invalid_country_code"},
+			{name: "invalid kind", err: customer.ErrInvalidKind, code: "invalid_kind"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+				env.service.createErr = tc.err
+				body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company","company":{"legal_name":"Acme LLC"}}`
+
+				rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+				requireProblem(t, rec, http.StatusUnprocessableEntity, tc.code, "/api/external/v1/customers")
+				assert.Equal(t, 1, env.service.createCalls)
+			})
+		}
+	})
+
+	t.Run("service error returns internal_error", func(t *testing.T) {
+		t.Parallel()
+
+		env := writeKey(externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+		env.service.createErr = errors.New("db down")
+		body := `{"business_line_id":"` + uuid.New().String() + `","kind":"company","company":{"legal_name":"Acme LLC"}}`
+
+		rec := env.doPost(t, "/api/external/v1/customers", validKeyAuth, body)
+
+		requireProblem(t, rec, http.StatusInternalServerError, "internal_error", "/api/external/v1/customers")
+		assert.Equal(t, 1, env.service.createCalls)
 	})
 }
 
