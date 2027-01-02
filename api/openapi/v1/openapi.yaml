@@ -15,6 +15,73 @@ servers:
 security:
   - bearerAuth: []
 paths:
+  /customers:
+    post:
+      operationId: createCustomer
+      summary: Create customer
+      description: Creates an active company or individual customer in the business line. `email` and `tax_id` are optional; duplicates are rejected with `409 email_taken` / `tax_id_taken`. Unknown request body fields are ignored.
+      tags:
+        - Customers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCustomerRequest"
+      responses:
+        "201":
+          description: Customer created
+          headers:
+            Location:
+              description: Canonical URL of the created customer.
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+        "400":
+          description: Invalid request
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "401":
+          description: Missing or invalid API key
+          headers:
+            WWW-Authenticate:
+              description: Bearer challenge.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "403":
+          description: Insufficient scope
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "409":
+          description: Email or tax id already taken
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "422":
+          description: Invalid customer fields
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+        "500":
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
   /customers/{id}:
     get:
       operationId: getCustomer
@@ -201,6 +268,88 @@ components:
         - last_name
         - middle_name
         - birth_date
+      properties:
+        first_name:
+          type: string
+        last_name:
+          type: string
+        middle_name:
+          type: string
+        birth_date:
+          type: string
+          format: date
+          nullable: true
+    CreateCustomerRequest:
+      oneOf:
+        - $ref: "#/components/schemas/CompanyCreateRequest"
+        - $ref: "#/components/schemas/IndividualCreateRequest"
+      discriminator:
+        propertyName: kind
+        mapping:
+          company: "#/components/schemas/CompanyCreateRequest"
+          individual: "#/components/schemas/IndividualCreateRequest"
+    CompanyCreateRequest:
+      type: object
+      required:
+        - business_line_id
+        - kind
+        - company
+      properties:
+        business_line_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - company
+        name:
+          type: string
+        email:
+          type: string
+        tax_id:
+          type: string
+        company:
+          $ref: "#/components/schemas/CompanyCreateDetails"
+    CompanyCreateDetails:
+      type: object
+      required:
+        - legal_name
+      properties:
+        legal_name:
+          type: string
+        legal_name_short:
+          type: string
+        registration_number:
+          type: string
+        country_code:
+          type: string
+    IndividualCreateRequest:
+      type: object
+      required:
+        - business_line_id
+        - kind
+        - individual
+      properties:
+        business_line_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - individual
+        name:
+          type: string
+        email:
+          type: string
+        tax_id:
+          type: string
+        individual:
+          $ref: "#/components/schemas/IndividualCreateDetails"
+    IndividualCreateDetails:
+      type: object
+      required:
+        - first_name
+        - last_name
       properties:
         first_name:
           type: string

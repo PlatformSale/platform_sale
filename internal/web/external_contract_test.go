@@ -16,6 +16,7 @@ import (
 
 	"github.com/PlatformSale/platform_sale/api/openapi"
 	"github.com/PlatformSale/platform_sale/internal/apikey"
+	"github.com/PlatformSale/platform_sale/internal/customer"
 	"github.com/PlatformSale/platform_sale/internal/web"
 )
 
@@ -31,18 +32,54 @@ func loadExternalContract(t *testing.T) *openapi3.T {
 	return doc
 }
 
-func validateContractResponse(t *testing.T, doc *openapi3.T, status int, contentType string, body []byte) error {
+func contractOperation(t *testing.T, doc *openapi3.T, path, method string) *openapi3.Operation {
 	t.Helper()
 
-	pathItem := doc.Paths.Find("/customers/{id}")
+	pathItem := doc.Paths.Find(path)
 	require.NotNil(t, pathItem)
-	require.NotNil(t, pathItem.Get)
 
-	responseRef := pathItem.Get.Responses.Status(status)
+	var op *openapi3.Operation
+	switch method {
+	case http.MethodGet:
+		op = pathItem.Get
+	case http.MethodPost:
+		op = pathItem.Post
+	default:
+		t.Fatalf("unsupported method %s", method)
+	}
+	require.NotNil(t, op, "method %s is missing for path %s", method, path)
+
+	return op
+}
+
+func validateContractResponse(t *testing.T, doc *openapi3.T, path, method string, status int, contentType string, body []byte) error {
+	t.Helper()
+
+	op := contractOperation(t, doc, path, method)
+
+	responseRef := op.Responses.Status(status)
 	require.NotNil(t, responseRef, "status %d is missing in the contract", status)
 	require.NotNil(t, responseRef.Value)
 	mediaType := responseRef.Value.Content.Get(contentType)
 	require.NotNil(t, mediaType, "content type %s is missing for status %d", contentType, status)
+	require.NotNil(t, mediaType.Schema)
+
+	var decoded any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return err
+	}
+
+	return mediaType.Schema.Value.VisitJSON(decoded, openapi3.EnableFormatValidation())
+}
+
+func validateContractRequestBody(t *testing.T, doc *openapi3.T, path, method, contentType string, body []byte) error {
+	t.Helper()
+
+	op := contractOperation(t, doc, path, method)
+	require.NotNil(t, op.RequestBody)
+	require.NotNil(t, op.RequestBody.Value)
+	mediaType := op.RequestBody.Value.Content.Get(contentType)
+	require.NotNil(t, mediaType, "content type %s is missing for the request body", contentType)
 	require.NotNil(t, mediaType.Schema)
 
 	var decoded any
@@ -74,9 +111,9 @@ func TestExternalAPIContract(t *testing.T) {
 		{
 			name: "200 company",
 			setup: func(t *testing.T) *externalCustomerTestEnv {
-				env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+				env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 				existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
-				env.reader.customers[existing.ID] = existing
+				env.service.customers[existing.ID] = existing
 				return env
 			},
 			auth:        validKeyAuth,
@@ -86,9 +123,9 @@ func TestExternalAPIContract(t *testing.T) {
 		{
 			name: "200 individual",
 			setup: func(t *testing.T) *externalCustomerTestEnv {
-				env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+				env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 				existing := externalSampleIndividualCustomer(env.tenant.ID, uuid.New())
-				env.reader.customers[existing.ID] = existing
+				env.service.customers[existing.ID] = existing
 				return env
 			},
 			auth:        validKeyAuth,
@@ -98,7 +135,7 @@ func TestExternalAPIContract(t *testing.T) {
 		{
 			name: "400",
 			setup: func(t *testing.T) *externalCustomerTestEnv {
-				return newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+				return newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 			},
 			path:        "/api/external/v1/customers/not-a-uuid",
 			auth:        validKeyAuth,
@@ -108,7 +145,7 @@ func TestExternalAPIContract(t *testing.T) {
 		{
 			name: "401",
 			setup: func(t *testing.T) *externalCustomerTestEnv {
-				return newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+				return newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 			},
 			auth:        "",
 			status:      http.StatusUnauthorized,
@@ -117,7 +154,7 @@ func TestExternalAPIContract(t *testing.T) {
 		{
 			name: "403",
 			setup: func(t *testing.T) *externalCustomerTestEnv {
-				return newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersWrite}})
+				return newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersWrite}})
 			},
 			auth:        validKeyAuth,
 			status:      http.StatusForbidden,
@@ -126,7 +163,7 @@ func TestExternalAPIContract(t *testing.T) {
 		{
 			name: "404",
 			setup: func(t *testing.T) *externalCustomerTestEnv {
-				return newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+				return newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 			},
 			auth:        validKeyAuth,
 			status:      http.StatusNotFound,
@@ -135,8 +172,8 @@ func TestExternalAPIContract(t *testing.T) {
 		{
 			name: "500",
 			setup: func(t *testing.T) *externalCustomerTestEnv {
-				env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
-				env.reader.err = errors.New("db down")
+				env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+				env.service.err = errors.New("db down")
 				return env
 			},
 			auth:        validKeyAuth,
@@ -152,7 +189,7 @@ func TestExternalAPIContract(t *testing.T) {
 			env := tc.setup(t)
 			path := tc.path
 			if path == "" {
-				for id := range env.reader.customers {
+				for id := range env.service.customers {
 					path = "/api/external/v1/customers/" + id.String()
 					break
 				}
@@ -165,16 +202,16 @@ func TestExternalAPIContract(t *testing.T) {
 
 			require.Equal(t, tc.status, rec.Code)
 			assert.Contains(t, rec.Header().Get("Content-Type"), tc.contentType)
-			require.NoError(t, validateContractResponse(t, doc, tc.status, tc.contentType, rec.Body.Bytes()))
+			require.NoError(t, validateContractResponse(t, doc, "/customers/{id}", http.MethodGet, tc.status, tc.contentType, rec.Body.Bytes()))
 		})
 	}
 
 	t.Run("additional properties are rejected", func(t *testing.T) {
 		t.Parallel()
 
-		env := newExternalCustomerTestEnv(t, apikey.ScopeCustomersRead, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+		env := newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
 		existing := externalSampleCompanyCustomer(env.tenant.ID, uuid.New())
-		env.reader.customers[existing.ID] = existing
+		env.service.customers[existing.ID] = existing
 
 		rec := env.do(t, "/api/external/v1/customers/"+existing.ID.String(), validKeyAuth, "")
 		require.Equal(t, http.StatusOK, rec.Code)
@@ -185,7 +222,7 @@ func TestExternalAPIContract(t *testing.T) {
 		body, err := json.Marshal(raw)
 		require.NoError(t, err)
 
-		require.Error(t, validateContractResponse(t, doc, http.StatusOK, "application/json", body))
+		require.Error(t, validateContractResponse(t, doc, "/customers/{id}", http.MethodGet, http.StatusOK, "application/json", body))
 
 		problemRec := env.do(t, "/api/external/v1/customers/"+uuid.New().String(), validKeyAuth, "")
 		require.Equal(t, http.StatusNotFound, problemRec.Code)
@@ -195,8 +232,176 @@ func TestExternalAPIContract(t *testing.T) {
 		problemBody, err := json.Marshal(problem)
 		require.NoError(t, err)
 
-		require.Error(t, validateContractResponse(t, doc, http.StatusNotFound, "application/problem+json", problemBody))
+		require.Error(t, validateContractResponse(t, doc, "/customers/{id}", http.MethodGet, http.StatusNotFound, "application/problem+json", problemBody))
 	})
+}
+
+func TestExternalAPICreateContract(t *testing.T) {
+	t.Parallel()
+
+	doc := loadExternalContract(t)
+
+	validKeyAuth := "Bearer ps_live_0123456789abcdef_secret"
+	const postPath = "/api/external/v1/customers"
+
+	type recordedCase struct {
+		name        string
+		setup       func(t *testing.T) *externalCustomerTestEnv
+		body        string
+		auth        string
+		status      int
+		contentType string
+		checkBody   bool
+	}
+
+	companyBody := func(t *testing.T) string {
+		return `{
+			"business_line_id":"` + uuid.New().String() + `",
+			"kind":"company",
+			"name":"Acme LLC",
+			"email":"billing@acme.test",
+			"tax_id":"7701234567",
+			"company":{"legal_name":"Acme LLC","legal_name_short":"Acme","registration_number":"1234567890","country_code":"US"}
+		}`
+	}
+	individualBody := func(t *testing.T) string {
+		return `{
+			"business_line_id":"` + uuid.New().String() + `",
+			"kind":"individual",
+			"name":"Jane Doe",
+			"email":"jane@acme.test",
+			"individual":{"first_name":"Jane","last_name":"Doe","middle_name":"A","birth_date":"1990-01-31"}
+		}`
+	}
+
+	writeEnv := func(t *testing.T) *externalCustomerTestEnv {
+		return newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead, apikey.ScopeCustomersWrite}})
+	}
+
+	cases := []recordedCase{
+		{
+			name: "201 company",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				return writeEnv(t)
+			},
+			body:        companyBody(t),
+			auth:        validKeyAuth,
+			status:      http.StatusCreated,
+			contentType: "application/json",
+			checkBody:   true,
+		},
+		{
+			name: "201 individual",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				return writeEnv(t)
+			},
+			body:        individualBody(t),
+			auth:        validKeyAuth,
+			status:      http.StatusCreated,
+			contentType: "application/json",
+			checkBody:   true,
+		},
+		{
+			name: "201 company with unknown fields",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				return writeEnv(t)
+			},
+			body: `{
+				"business_line_id":"` + uuid.New().String() + `",
+				"kind":"company",
+				"unknown":"ignored",
+				"company":{"legal_name":"Acme LLC","unknown_detail":"ignored"},
+				"individual":{"first_name":"Ignored","last_name":"Ignored"}
+			}`,
+			auth:        validKeyAuth,
+			status:      http.StatusCreated,
+			contentType: "application/json",
+			checkBody:   true,
+		},
+		{
+			name: "400",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				return writeEnv(t)
+			},
+			body:        `{"business_line_id":"bad","kind":"company","company":{"legal_name":"Acme LLC"}}`,
+			auth:        validKeyAuth,
+			status:      http.StatusBadRequest,
+			contentType: "application/problem+json",
+		},
+		{
+			name: "401",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				return writeEnv(t)
+			},
+			body:        companyBody(t),
+			auth:        "",
+			status:      http.StatusUnauthorized,
+			contentType: "application/problem+json",
+		},
+		{
+			name: "403",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				return newExternalCustomerTestEnv(t, externalTestKeySpec{scopes: []string{apikey.ScopeCustomersRead}})
+			},
+			body:        companyBody(t),
+			auth:        validKeyAuth,
+			status:      http.StatusForbidden,
+			contentType: "application/problem+json",
+		},
+		{
+			name: "409",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				env := writeEnv(t)
+				env.service.createErr = customer.ErrEmailTaken
+				return env
+			},
+			body:        companyBody(t),
+			auth:        validKeyAuth,
+			status:      http.StatusConflict,
+			contentType: "application/problem+json",
+		},
+		{
+			name: "422",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				env := writeEnv(t)
+				env.service.createErr = customer.ErrInvalidName
+				return env
+			},
+			body:        companyBody(t),
+			auth:        validKeyAuth,
+			status:      http.StatusUnprocessableEntity,
+			contentType: "application/problem+json",
+		},
+		{
+			name: "500",
+			setup: func(t *testing.T) *externalCustomerTestEnv {
+				env := writeEnv(t)
+				env.service.createErr = errors.New("db down")
+				return env
+			},
+			body:        companyBody(t),
+			auth:        validKeyAuth,
+			status:      http.StatusInternalServerError,
+			contentType: "application/problem+json",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := tc.setup(t)
+			rec := env.doPost(t, postPath, tc.auth, tc.body)
+
+			require.Equal(t, tc.status, rec.Code)
+			assert.Contains(t, rec.Header().Get("Content-Type"), tc.contentType)
+			require.NoError(t, validateContractResponse(t, doc, "/customers", http.MethodPost, tc.status, tc.contentType, rec.Body.Bytes()))
+
+			if tc.checkBody {
+				require.NoError(t, validateContractRequestBody(t, doc, "/customers", http.MethodPost, "application/json", []byte(tc.body)))
+			}
+		})
+	}
 }
 
 func TestOpenAPISpecYAMLAndJSONAreEquivalent(t *testing.T) {
