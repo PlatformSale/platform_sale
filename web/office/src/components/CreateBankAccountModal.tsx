@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router';
 import { Alert, Button, Form, Input, Modal, Space } from 'antd';
 
 import { ApiError } from '../api/client';
@@ -9,8 +8,6 @@ import {
   type BankAccount,
   type CreateBankAccountPayload,
 } from '../api/customers';
-import { useAuth } from '../auth/AuthProvider';
-import { isUnauthorizedError } from '../lib/apiErrors';
 
 interface BankAccountModalProps {
   open: boolean;
@@ -64,8 +61,6 @@ function BankAccountForm({
   onSaved: (account: BankAccount) => void;
   onConflict: (message: string) => void;
 }) {
-  const navigate = useNavigate();
-  const { signOut } = useAuth();
   const [form] = Form.useForm<BankAccountFormValues>();
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -95,12 +90,6 @@ function BankAccountForm({
       onClose();
       onSaved(response.bank_account);
     } catch (err) {
-      if (isUnauthorizedError(err)) {
-        signOut();
-        navigate('/login', { replace: true });
-        return;
-      }
-
       if (isEdit && err instanceof ApiError) {
         if (err.code === 'conflict') {
           onClose();

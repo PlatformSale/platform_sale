@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link } from 'react-router';
 import { Alert, Button, Card, Empty, Table, Tag, Typography, type TableProps } from 'antd';
 
 import { listAuditEntries, type AuditChanges, type AuditEntry } from '../api/audit';
-import { useAuth } from '../auth/AuthProvider';
-import { isUnauthorizedError } from '../lib/apiErrors';
 import { displayText, formatDateTime } from '../lib/format';
 
 const { Title, Text } = Typography;
@@ -122,8 +120,6 @@ function renderChanges(changes: AuditChanges) {
 }
 
 export function AuditPage() {
-  const navigate = useNavigate();
-  const { signOut } = useAuth();
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -146,13 +142,8 @@ export function AuditPage() {
         setEntries(response.entries);
         setTotal(response.total);
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (!active) {
-          return;
-        }
-        if (isUnauthorizedError(err)) {
-          signOut();
-          navigate('/login', { replace: true });
           return;
         }
         setError('Unable to load audit events right now. Please try again.');
@@ -166,7 +157,7 @@ export function AuditPage() {
     return () => {
       active = false;
     };
-  }, [page, pageSize, reloadNonce, navigate, signOut]);
+  }, [page, pageSize, reloadNonce]);
 
   const reload = () => setReloadNonce((value) => value + 1);
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ApiError, apiRequest } from './client';
+import { ApiError, apiRequest, setUnauthorizedHandler } from './client';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -11,6 +11,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('apiRequest', () => {
   afterEach(() => {
+    setUnauthorizedHandler(null);
     vi.unstubAllGlobals();
   });
 
@@ -110,5 +111,25 @@ describe('apiRequest', () => {
       new ApiError(403, 'forbidden'),
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies the unauthorized handler on 401 responses', async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiRequest('/api/office/customers')).rejects.toEqual(new ApiError(401, 'unauthorized'));
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not notify the unauthorized handler for other errors', async () => {
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: 'forbidden' }, 403));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiRequest('/api/office/customers')).rejects.toEqual(new ApiError(403, 'forbidden'));
+    expect(handler).not.toHaveBeenCalled();
   });
 });

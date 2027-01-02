@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 
 import { getMe, type User } from '../api/auth';
-import { ApiError } from '../api/client';
+import { ApiError, setUnauthorizedHandler } from '../api/client';
 
 type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'error';
 
@@ -17,9 +18,29 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [user, setUser] = useState<User | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const signOut = useCallback(() => {
+    setUser(null);
+    setError(null);
+    setStatus('unauthenticated');
+  }, []);
+
+  const signOutAndRedirect = useCallback(() => {
+    signOut();
+    if (location.pathname !== '/login') {
+      navigate('/login', { replace: true });
+    }
+  }, [location.pathname, navigate, signOut]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(signOutAndRedirect);
+    return () => setUnauthorizedHandler(null);
+  }, [signOutAndRedirect]);
 
   const refresh = useCallback(async () => {
     setStatus('loading');
@@ -77,12 +98,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(nextUser);
     setError(null);
     setStatus('authenticated');
-  }, []);
-
-  const signOut = useCallback(() => {
-    setUser(null);
-    setError(null);
-    setStatus('unauthenticated');
   }, []);
 
   const value = useMemo<AuthContextValue>(

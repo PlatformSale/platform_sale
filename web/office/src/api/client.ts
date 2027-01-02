@@ -2,6 +2,13 @@ import { getCSRFToken } from '../lib/csrf';
 
 const CSRF_RETRY_STATUS = 403;
 const CSRF_RETRY_CODE = 'invalid_csrf';
+const UNAUTHORIZED_STATUS = 401;
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -74,7 +81,11 @@ async function requestOnce<T = unknown>(path: string, options: RequestOptions): 
       }
     }
 
-    throw new ApiError(response.status, code);
+    const error = new ApiError(response.status, code);
+    if (response.status === UNAUTHORIZED_STATUS) {
+      unauthorizedHandler?.();
+    }
+    throw error;
   }
 
   return payload as T;

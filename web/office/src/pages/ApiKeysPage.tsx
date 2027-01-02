@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
 import {
   Alert,
   Button,
@@ -21,9 +20,7 @@ import {
 
 import { createAPIKey, listAPIKeys, revokeAPIKey, type APIKey } from '../api/apiKeys';
 import { ApiError } from '../api/client';
-import { useAuth } from '../auth/AuthProvider';
 import { useBusinessLine } from '../business/BusinessLineProvider';
-import { isUnauthorizedError } from '../lib/apiErrors';
 import { displayText, formatDateTime } from '../lib/format';
 
 const { Title, Text, Paragraph } = Typography;
@@ -62,8 +59,6 @@ function parseExpiry(value: string | undefined): string | null | undefined {
 }
 
 export function ApiKeysPage() {
-  const navigate = useNavigate();
-  const { signOut } = useAuth();
   const { lines: businessLines, activeLines } = useBusinessLine();
   const [createForm] = Form.useForm<CreateAPIKeyValues>();
   const [keys, setKeys] = useState<APIKey[]>([]);
@@ -96,13 +91,8 @@ export function ApiKeysPage() {
         setKeys(response.api_keys);
         setAvailableScopes(response.available_scopes);
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (!active) {
-          return;
-        }
-        if (isUnauthorizedError(err)) {
-          signOut();
-          navigate('/login', { replace: true });
           return;
         }
         setError('Unable to load API keys right now. Please try again.');
@@ -116,14 +106,9 @@ export function ApiKeysPage() {
     return () => {
       active = false;
     };
-  }, [reloadNonce, navigate, signOut]);
+  }, [reloadNonce]);
 
   const reload = () => setReloadNonce((value) => value + 1);
-
-  const handleUnauthorized = () => {
-    signOut();
-    navigate('/login', { replace: true });
-  };
 
   const openCreate = () => {
     createForm.resetFields();
@@ -160,11 +145,6 @@ export function ApiKeysPage() {
       setCopied(false);
       setCreatedSecret({ key: response.api_key, secret: response.secret });
     } catch (err) {
-      if (isUnauthorizedError(err)) {
-        handleUnauthorized();
-        return;
-      }
-
       if (err instanceof ApiError) {
         switch (err.code) {
           case 'invalid_name':
@@ -220,13 +200,8 @@ export function ApiKeysPage() {
 
     try {
       await revokeAPIKey(key.id);
-      await reload();
+      reload();
     } catch (err) {
-      if (isUnauthorizedError(err)) {
-        handleUnauthorized();
-        return;
-      }
-
       if (err instanceof ApiError) {
         if (err.code === 'not_found') {
           setActionError('The API key was not found. The list has been reloaded.');

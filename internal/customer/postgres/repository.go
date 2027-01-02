@@ -364,6 +364,10 @@ func (r *Repository) UpdateState(ctx context.Context, id, companyID uuid.UUID, c
 	}
 
 	result := toCustomerDomain(row)
+	if err := loadDetails(ctx, r.queries, &result); err != nil {
+		return nil, err
+	}
+
 	return &result, nil
 }
 

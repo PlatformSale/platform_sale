@@ -379,6 +379,9 @@ func TestRepositoryUpdateState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, customer.StateArchived, archived.State)
 	assert.True(t, updatedAt.Equal(archived.UpdatedAt))
+	require.NotNil(t, archived.Company)
+	assert.Equal(t, "Acme Ltd", archived.Company.LegalName)
+	assert.Equal(t, "RU", archived.Company.CountryCode)
 
 	stale, err := repository.UpdateState(ctx, created.ID, tn.company.ID, customer.StateActive, customer.StateArchived, updatedAt)
 	require.ErrorIs(t, err, customer.ErrStateConflict)

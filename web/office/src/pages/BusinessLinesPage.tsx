@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
 import {
   Alert,
   Button,
@@ -24,9 +23,7 @@ import {
   type BusinessLine,
 } from '../api/businessLines';
 import { ApiError } from '../api/client';
-import { useAuth } from '../auth/AuthProvider';
 import { useBusinessLine } from '../business/BusinessLineProvider';
-import { isUnauthorizedError } from '../lib/apiErrors';
 import { formatDateTime } from '../lib/format';
 
 const { Title, Text } = Typography;
@@ -43,8 +40,6 @@ interface BusinessLineNameValues {
 }
 
 export function BusinessLinesPage() {
-  const navigate = useNavigate();
-  const { signOut } = useAuth();
   const { lines, activeLines, loading, error, reload } = useBusinessLine();
   const [nameForm] = Form.useForm<BusinessLineNameValues>();
   const [modalState, setModalState] = useState<NameModalState>(null);
@@ -66,11 +61,6 @@ export function BusinessLinesPage() {
     setNameError(null);
     setModalError(null);
   }, [modalState, nameForm]);
-
-  const handleUnauthorized = () => {
-    signOut();
-    navigate('/login', { replace: true });
-  };
 
   const handleNameSubmit = async (values: BusinessLineNameValues) => {
     if (!modalState) {
@@ -95,11 +85,6 @@ export function BusinessLinesPage() {
       setModalState(null);
       await reload();
     } catch (err) {
-      if (isUnauthorizedError(err)) {
-        handleUnauthorized();
-        return;
-      }
-
       if (err instanceof ApiError) {
         switch (err.code) {
           case 'business_line_name_taken':
@@ -143,11 +128,6 @@ export function BusinessLinesPage() {
       await transitionBusinessLineState(line.id, targetState);
       await reload();
     } catch (err) {
-      if (isUnauthorizedError(err)) {
-        handleUnauthorized();
-        return;
-      }
-
       if (err instanceof ApiError) {
         switch (err.code) {
           case 'last_active_business_line':

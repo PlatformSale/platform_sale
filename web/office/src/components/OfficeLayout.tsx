@@ -5,7 +5,6 @@ import { Alert, Button, Layout, Menu, Select, Space, Typography } from 'antd';
 import { logout } from '../api/auth';
 import { useAuth } from '../auth/AuthProvider';
 import { BusinessLineProvider, useBusinessLine } from '../business/BusinessLineProvider';
-import { isUnauthorizedError } from '../lib/apiErrors';
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -64,13 +63,7 @@ function OfficeLayoutShell() {
       await logout();
       signOut();
       navigate('/login', { replace: true });
-    } catch (err) {
-      if (isUnauthorizedError(err)) {
-        signOut();
-        navigate('/login', { replace: true });
-        return;
-      }
-
+    } catch {
       setLogoutError('Unable to sign out right now. Please try again.');
     } finally {
       setLoggingOut(false);
